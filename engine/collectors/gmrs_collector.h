@@ -27,6 +27,7 @@
 #include "collectors/lora_collector.h"
 #include "collectors/radio_collector.h"
 #include "collectors/radio_collectors.h"
+#include "decode/burst_id.h"
 #include "decode/decoder.h"
 #include "decode/tone_squelch.h"
 #include "dsp/channelizer.h"
@@ -135,6 +136,8 @@ private:
         decode::Resampler rs48;
         std::vector<float> a48;
         std::vector<float> baudBuf;         // the first second, at 48 kHz
+        std::vector<dsp::cf> head;          // the first 1.5 s of the channel itself: what it is, if nothing read it
+        qint64 lastDataMs = 0;              // the last burst of data not known (Part 95: one each 30 s)
         double power = 0;                   // the channel's bins, summed between decisions
         bool open = false;
         double closeAt = 0;                 // the squelch hangs on until then (ms)

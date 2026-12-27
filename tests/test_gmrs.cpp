@@ -6,6 +6,7 @@
 // neighbour's splash not taken for a transmission.
 #include "collectors/gmrs_collector.h"
 #include "aprs/ax25.h"
+#include "decode/burst_id.h"
 #include "decode/tone_squelch.h"
 #include "lora/lora_codec.h"
 #include "sim/lora_synth.h"
@@ -62,6 +63,49 @@ struct Tx {
     int fsk4 = 0;           // digital voice: four levels at this many symbols a second
     QByteArray ax25;        // a packet, 1200 baud AFSK
 };
+
+// a channel at 64 kS/s: FM by the frequency (Hz) of each sample, with noise
+std::vector<cf> channel(const std::vector<double>& hz, unsigned seed, double quiet = 0.15)
+{
+    const double rate = 64000;
+    std::mt19937 g(seed);
+    std::normal_distribution<float> n(0, 0.05f);
+    std::vector<cf> x;
+    for (size_t i = 0; i < size_t(quiet * rate); ++i)
+        x.emplace_back(n(g), n(g));
+    double ph = 0;
+    for (double f : hz) {
+        ph += 2 * M_PI * f / rate;
+        x.push_back(cf(float(std::cos(ph)), float(std::sin(ph))) + cf(n(g), n(g)));
+    }
+    for (size_t i = 0; i < size_t(0.1 * rate); ++i)
+        x.emplace_back(n(g), n(g));
+    return x;
+}
+
+// four levels at 4800 baud (600 Hz a step), smoothed a little; the sync word (hex) first if any
+std::vector<double> fsk4(double ms, const char* sync, unsigned seed)
+{
+    std::vector<int> sym;
+    for (const char* c = sync; c && *c; ++c) {
+        const int nib = QByteArray(1, *c).toInt(nullptr, 16);
+        for (int sh = 2; sh >= 0; sh -= 2) {
+            const int d = (nib >> sh) & 3;
+            sym.push_back(d == 1 ? 3 : d == 0 ? 1 : d == 2 ? -1 : -3);
+        }
+    }
+    std::mt19937 g(seed);
+    const double rate = 64000, sps = rate / 4800;
+    while (sym.size() < size_t(ms / 1000 * 4800))
+        sym.push_back(int(g() % 4) * 2 - 3);
+    std::vector<double> hz;
+    double y = 0;
+    for (size_t i = 0; i < size_t(double(sym.size()) * sps); ++i) {
+        y += 0.35 * (sym[size_t(double(i) / sps)] * 600.0 - y);
+        hz.push_back(y);
+    }
+    return hz;
+}
 
 std::vector<cf> air(const QList<Tx>& txs, double centerHz, double seconds)
 {
@@ -312,7 +356,7 @@ private slots:
         const Run r(o, {dv, pk}, 0, 8);
         bool voice = false, packet = false, position = false;
         for (const Event& e : r.events) {
-            voice |= e.name == QLatin1String("GMRS 16") && e.summary.contains(QLatin1String("Digital voice? 48"));
+            voice |= e.name == QLatin1String("GMRS 16") && e.summary.contains(QLatin1String("Digital at 4800 baud"));
             packet |= e.name.startsWith(QLatin1String("GMRS 20")) && e.summary.contains(QLatin1String("KD4ABC-7"));
             position |= e.source == kSourceAprs && e.hasPosition() && receiverOf(e) == QLatin1String("gmrs");
         }
@@ -350,6 +394,50 @@ private slots:
         const Run off(o, {}, 0, 4, {{1.0, burst}});
         for (const Event& e : off.events)
             QVERIFY(!e.summary.contains(QLatin1String("HELLO")));
+    }
+
+    // what a burst no decoder read is
+    void identify()
+    {
+        const double rate = 64000;
+        // DMR: a base station's data sync word, then the rest of the burst
+        BurstId d = identifyBurst(channel(fsk4(180, "DFF57D75DF5D", 1), 2), rate);
+        QCOMPARE(d.system, QStringLiteral("DMR"));
+        QVERIFY(!d.partial);
+        QVERIFY2(d.text().startsWith(QStringLiteral("DMR (its sync word)")), qPrintable(d.text()));
+        QCOMPARE(identifyBurst(channel(fsk4(240, "5575F5FF77FF", 3), 4), rate).system, QStringLiteral("P25 Phase 1"));
+        // 4800 baud with no sync word of any system
+        const BurstId none = identifyBurst(channel(fsk4(240, nullptr, 5), 6), rate);
+        QVERIFY(none.system.isEmpty());
+        QVERIFY2(none.noSync, qPrintable(none.text()));
+        QVERIFY(none.text().contains(QStringLiteral("no DMR, P25, NXDN or dPMR sync word")));
+        // a maker's own: two levels at 1200 baud
+        std::vector<double> two;
+        std::mt19937 g(7);
+        double y = 0;
+        double v = 0;
+        for (int i = 0; i < 32000; ++i) {
+            if (i * 1200 % 64000 < 1200)   // a new bit
+                v = (g() & 1) ? 2500 : -2500;
+            y += 0.3 * (v - y);
+            two.push_back(y);
+        }
+        const BurstId own = identifyBurst(channel(two, 8), rate);
+        QCOMPARE(own.baud, 1200);
+        QVERIFY2(own.text().startsWith(QStringLiteral("Data of a kind not known: 1200 baud")), qPrintable(own.text()));
+        // a call tone: two notes in turn
+        std::vector<double> notes;
+        for (int i = 0; i < int(rate * 1.2); ++i)
+            notes.push_back(2500 * std::sin(2 * M_PI * ((i / 9600) % 2 ? 1500 : 1000) * i / rate));
+        const BurstId call = identifyBurst(channel(notes, 9), rate);
+        QCOMPARE(call.toneHz, (std::vector<int>{1000, 1500}));
+        QCOMPARE(call.text(), QStringLiteral("Call tones 1000, 1500 Hz"));
+        // noise: nothing
+        std::normal_distribution<double> n(0, 1500);
+        std::vector<double> hiss;
+        for (int i = 0; i < int(rate * 0.8); ++i)
+            hiss.push_back(n(g));
+        QCOMPARE(identifyBurst(channel(hiss, 10), rate).text(), QString());
     }
 
     void quiet()

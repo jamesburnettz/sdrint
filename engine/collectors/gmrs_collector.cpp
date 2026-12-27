@@ -471,6 +471,7 @@ void GmrsCollector::begin(Chan& c)
     c.tones.reset();
     c.speech.reset();
     c.baudBuf.clear();
+    c.head.clear();
     if (m_opt.sound && m_playing < 0)
         m_playing = c.index;
     const std::vector<dsp::cf> pre(c.preroll.begin(), c.preroll.end());
@@ -493,6 +494,8 @@ void GmrsCollector::feed(Chan& c, const dsp::cf* x, size_t n)
     tb->narrow.assign(x, x + n);
     c.speech.feed(*tb, false);
     if (m_opt.data) {
+        if (const size_t most = size_t(kChanRate * 1.5); c.head.size() < most)
+            c.head.insert(c.head.end(), x, x + std::min(n, most - c.head.size()));
         c.dsp->process(tb);   // every data format of a Tuner signal
         if (c.baudBuf.size() < 48000) {
             c.a48.clear();
@@ -555,16 +558,33 @@ void GmrsCollector::finish(Chan& c)
     const double ms = std::max(0.0, m_ms - c.openedAt - kHangMs) + kPrerollSec * 1000;
     const decode::ToneSquelch::Result tone = c.tones.result();
     const radio::SpeechMeter::Result sp = c.speech.result();
-    if (m_opt.data && c.data.isEmpty() && c.baudBuf.size() >= 48000 * 3 / 10 && !(sp.known && sp.speech)) {
-        const int baud = decode::estimateBaud(c.baudBuf, 48000);
-        // digital voice: a steady symbol rate for longer than a data burst
-        const bool voice = ms >= 1000 && (std::abs(baud - 4800) <= 100 || std::abs(baud - 2400) <= 50);
-        if (voice)
-            c.data << QStringLiteral("Digital voice? %1 baud (%2): tune it on the Tuner tab to decode it")
-                          .arg(baud)
-                          .arg(std::abs(baud - 4800) <= 100 ? QStringLiteral("P25, DMR or NXDN") : QStringLiteral("dPMR or NXDN"));
-        else if (baud > 0)
-            c.data << QStringLiteral("Data: a burst at about %1 baud").arg(baud);
+    bool callTone = false;
+    if (m_opt.data && c.data.isEmpty() && !(sp.known && sp.speech)) {
+        // nothing read it: a digital system by its sync word, data of a kind
+        // not known (a maker's own) by its symbol clock, or a call tone
+        const decode::BurstId id = decode::identifyBurst(c.head, kChanRate);
+        if (QString t = id.text(); !t.isEmpty()) {
+            if (id.baud > 0 && id.system.isEmpty() && !id.noSync) {
+                // FRS and GMRS data: at most a second, once in 30 s
+                if (ms > 1000)
+                    t += QStringLiteral(" · longer than the 1 s Part 95 allows a data burst");
+                if (c.lastDataMs && c.startMs - c.lastDataMs < 30000)
+                    t += QStringLiteral(" · again after %1 s (Part 95: one each 30 s)").arg((c.startMs - c.lastDataMs) / 1000);
+                c.lastDataMs = c.startMs;
+            }
+            callTone = !id.toneHz.empty();
+            c.data << t;
+        } else if (c.baudBuf.size() >= 48000 * 3 / 10) {
+            const int baud = decode::estimateBaud(c.baudBuf, 48000);
+            // digital voice: a steady symbol rate for longer than a data burst
+            const bool voice = ms >= 1000 && (std::abs(baud - 4800) <= 100 || std::abs(baud - 2400) <= 50);
+            if (voice)
+                c.data << QStringLiteral("Digital voice? %1 baud (%2): tune it on the Tuner tab to decode it")
+                              .arg(baud)
+                              .arg(std::abs(baud - 4800) <= 100 ? QStringLiteral("P25, DMR or NXDN") : QStringLiteral("dPMR or NXDN"));
+            else if (baud > 0)
+                c.data << QStringLiteral("Data: a burst at about %1 baud").arg(baud);
+        }
     }
     noteDetected();
     if (ms < kMinMs && c.data.isEmpty() && !tone.any())
@@ -582,7 +602,8 @@ void GmrsCollector::finish(Chan& c)
     e.name = e.sourceId;
     e.freqMhz = c.ch.hz / 1e6;
     const bool speech = sp.known ? sp.speech : true;
-    const QString what = !c.data.isEmpty() && !(sp.known && sp.speech) ? QStringLiteral("Data %1 s")
+    const QString what = callTone                                     ? QStringLiteral("Tone %1 s")
+                         : !c.data.isEmpty() && !(sp.known && sp.speech) ? QStringLiteral("Data %1 s")
                          : speech                                     ? QStringLiteral("Talked %1 s")
                                                                       : QStringLiteral("Carrier only %1 s");
     QStringList s{what.arg(ms / 1000, 0, 'f', 1) + (c.late ? QStringLiteral(" (joined late)") : QString()), toneText.isEmpty() ? noTone : toneText,
