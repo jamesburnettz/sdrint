@@ -53,7 +53,7 @@ private:
     DonglePicker* m_dongle;
     Meter* m_meter;
     SpectrumView* m_spec;
-    QTableWidget *m_chans, *m_tones;
+    QTableWidget* m_tones;
     EventTableModel* m_heard;
     int m_eventsRequest = 0;
     int m_shownSide = -1;

@@ -51,22 +51,7 @@ QTableWidget* table(const QStringList& headers, int stretch)
     return t;
 }
 
-QTableWidgetItem* cell(QTableWidget* t, int r, int c)
-{
-    if (!t->item(r, c))
-        t->setItem(r, c, new QTableWidgetItem);
-    return t->item(r, c);
-}
-
-enum ChanCol { CName, CFreq, CKind, CNow, CTone, CSnr, CLast, CLastTone, CCount, CCount_ };
 enum ToneCol { TChan, TFreq, TTone, TCount, TTime, TLast, TData, TCount_ };
-
-QString kindOf(const GmrsChannel& c)
-{
-    if (c.frs)
-        return c.number <= 7 ? QObject::tr("FRS / GMRS %1").arg(c.number) : QObject::tr("FRS");
-    return c.input ? QObject::tr("Input") : QObject::tr("Output");
-}
 
 } // namespace
 
@@ -182,7 +167,7 @@ GmrsPage::GmrsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
     split->setChildrenCollapsible(false);
     m_spec = new SpectrumView(kGmrs, split);
     m_spec->setWaterfall(true);
-    m_spec->setToolTip(tr("Click a channel to watch it alone"));
+    m_spec->setToolTip(tr("Every channel is marked; a busy one is lit, with its tone or code. Click a channel to watch it alone"));
     connect(m_spec, &SpectrumView::clicked, this, [this](double hz, double) {
         const int i = gmrsChannelAt(std::round(hz / 12.5e3) * 12.5e3);
         if (i >= 0 && (!gmrsChannels()[i].frs || m_ctx->settings().gmrsFrs))
@@ -195,23 +180,9 @@ GmrsPage::GmrsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
     split->setStretchFactor(1, 3);
     v->addWidget(split, 1);
 
-    m_chans = table({tr("Channel"), tr("Frequency"), tr("Use"), tr("Now"), tr("Tone / code"), tr("SNR"), tr("Last heard"), tr("Last tone"),
-                     tr("Transmissions")},
-                    CNow);
-    m_chans->setToolTip(tr("Double-click a channel to watch it alone. Output: a repeater's output, or simplex; Input: where radios talk to a repeater"));
-    const QVector<GmrsChannel>& list = gmrsChannels();
-    m_chans->setRowCount(int(list.size()));
-    for (int i = 0; i < list.size(); ++i) {
-        cell(m_chans, i, CName)->setText(list[i].name);
-        cell(m_chans, i, CFreq)->setText(QString::number(list[i].hz / 1e6, 'f', 4));
-        cell(m_chans, i, CKind)->setText(kindOf(list[i]));
-        for (int col = CNow; col < CCount_; ++col)
-            cell(m_chans, i, col);
-    }
-    connect(m_chans, &QTableWidget::cellDoubleClicked, this, [this](int r, int) { setWatch(r); });
     m_tones = table({tr("Channel"), tr("Frequency"), tr("Tone / code"), tr("Transmissions"), tr("On air"), tr("Last heard"), tr("Data")}, TData);
     m_tones->setSortingEnabled(true);
-    m_tones->setToolTip(tr("Each tone or code heard on each channel: who uses which, how much"));
+    m_tones->setToolTip(tr("Each tone or code heard on each channel: who uses which, how much (transmissions without one are under Transmissions)"));
     m_heard = new EventTableModel(this);
     auto* heard = new QTableView;
     heard->setModel(m_heard);
@@ -227,7 +198,6 @@ GmrsPage::GmrsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
     heard->hideColumn(EventTableModel::Speed);
     heard->setColumnWidth(EventTableModel::Time, heard->fontMetrics().averageCharWidth() * 24);
     heard->setColumnWidth(EventTableModel::Station, heard->fontMetrics().averageCharWidth() * 26);
-    views->addTab(m_chans, tr("Channels"));
     views->addTab(m_tones, tr("Tones heard"));
     views->addTab(heard, tr("Transmissions"));
     connect(heard, &QTableView::activated, this, [this](const QModelIndex& i) { emit eventActivated(m_heard->eventAt(i.row())); });
@@ -372,8 +342,6 @@ void GmrsPage::showOptions()
         const QSignalBlocker b(m_watch);
         m_watch->setCurrentIndex(at);
     }
-    for (int i = 0; i < m_chans->rowCount(); ++i)
-        m_chans->setRowHidden(i, gmrsChannels()[i].frs && !s.gmrsFrs);
     m_shownSide = -1;   // the spectrum's view, again
 }
 
@@ -427,34 +395,25 @@ void GmrsPage::refresh()
         setStyleSheetIfChanged(m_error, QStringLiteral("color: %1").arg(t.bad.name()));
     }
 
-    // the channels
+    // the channels on the spectrum: busy ones lit, with their tone so far
     const QVector<GmrsLive> live = e->gmrs->live();
-    const qint64 now = nowUtcMs();
-    for (int i = 0; i < live.size() && i < m_chans->rowCount(); ++i) {
-        const GmrsLive& L = live[i];
-        const bool watched = e->gmrs->watches(i);
-        QString nowText;
-        QColor col = watched ? palette().color(QPalette::Text) : t.muted;
-        if (!running || !watched)
-            nowText = watched ? QString() : tr("not watched");
-        else if (L.open) {
-            nowText = tr("● On air %1 s").arg(double(now - L.sinceMs) / 1000, 0, 'f', 0);
-            if (!L.data.isEmpty())
-                nowText += QStringLiteral(" · ") + L.data;
-            col = t.ok;
-        } else if (!L.listening)
-            nowText = tr("other side, in turn");
-        else
-            nowText = tr("quiet");
-        cell(m_chans, i, CNow)->setText(nowText);
-        cell(m_chans, i, CTone)->setText(L.open ? (L.tone.isEmpty() ? tr("…") : L.tone) : QString());
-        cell(m_chans, i, CSnr)->setText(running && L.listening && L.snrDb > -90 ? QStringLiteral("%1 dB").arg(qRound(L.snrDb)) : QString());
-        cell(m_chans, i, CLast)->setText(L.lastMs ? fmtAgo(L.lastMs, now) : QString());
-        cell(m_chans, i, CLastTone)->setText(L.lastTone);
-        cell(m_chans, i, CCount)->setText(L.count ? QString::number(L.count) : QString());
-        for (int col2 = 0; col2 < CCount_; ++col2)
-            cell(m_chans, i, col2)->setForeground(col2 == CNow || col2 == CTone ? col : (watched ? palette().color(QPalette::Text) : t.muted));
+    const bool frs = m_ctx->settings().gmrsFrs;
+    QList<SpectrumView::Mark> marks;
+    for (int i = 0; i < live.size(); ++i) {
+        const GmrsChannel& ch = gmrsChannels()[i];
+        if (ch.side != side || (ch.frs && !frs))
+            continue;
+        SpectrumView::Mark m;
+        m.hz = ch.hz;
+        m.label = ch.name;
+        m.minor = ch.frs || !e->gmrs->watches(i);
+        m.busy = running && live[i].open;
+        QString tone = live[i].tone;
+        tone.remove(QStringLiteral("CTCSS "));
+        m.detail = tone.isEmpty() ? QStringLiteral("…") : tone.section(QStringLiteral(" ("), 0, 0);
+        marks << m;
     }
+    m_spec->setMarks(marks);
 }
 
 // one more transmission on a channel with a tone
@@ -462,7 +421,9 @@ void GmrsPage::addTone(const Event& e)
 {
     const QJsonObject& p = e.payload;
     const QString chan = p.value(QStringLiteral("channel")).toString();
-    const QString tone = p.value(QStringLiteral("tone")).toString(p.value(QStringLiteral("tone_unknown")).toBool() ? tr("tone not caught") : tr("no tone"));
+    const QString tone = p.value(QStringLiteral("tone")).toString();
+    if (tone.isEmpty())
+        return;   // only transmissions whose tone or code was told
     const QString key = chan + u'|' + tone;
     int r = -1;
     for (int i = 0; i < m_tones->rowCount(); ++i)
