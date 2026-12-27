@@ -16,6 +16,16 @@ are, and decodes them:
   and port; DevEUI and JoinEUI of join requests; the payload stays encrypted),
   and anything else as text or bytes. Tables of the transmitters, the channels
   heard (decoded or not) and the packets.
+- **GMRS tab**: the eight GMRS repeater channels (15-22, 462.550-462.725 MHz)
+  and their inputs (467.550-467.725 MHz), with a live spectrum and waterfall:
+  all sixteen (the dongle takes turns between the two sides and stays while a
+  channel is busy), one side at once, or a single channel. The FRS button adds
+  FRS 1-14, the interstitial channels included. Each transmission gets its
+  CTCSS tone or DCS code (with the inverted code that is the same on air),
+  length, strength and frequency error, and whether somebody talked; with Data
+  on, also DTMF, MDC-1200, FMS, AX.25 packets at 1200 and 9600 baud (positions
+  go on the map) and other data bursts by their symbol rate. Tones heard lists
+  who uses which tone on which channel; Sound plays the busy channel.
 - **LoRa in a sweep**: with *Look for LoRa* ticked, every sweep step in the 433,
   868 and 902–928 MHz bands is searched for LoRa chirps at any spreading factor
   (7–12) and bandwidth (62.5–500 kHz), also below the noise floor (down to about

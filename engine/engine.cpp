@@ -48,6 +48,7 @@ Engine::Engine(const EngineOptions& opts, QObject* parent) : QObject(parent), op
     uat = std::make_shared<UatCollector>();
     vdl2 = std::make_shared<Vdl2Collector>();
     lora = std::make_shared<LoraCollector>();
+    gmrs = std::make_shared<GmrsCollector>();
     controller = new MonitorController(arbiter, this);
     for (Collector* c : collectors())
         c->setSpectrumBus(bus);
@@ -59,6 +60,7 @@ Engine::Engine(const EngineOptions& opts, QObject* parent) : QObject(parent), op
     controller->addCollector(uat.get(), uat);
     controller->addCollector(vdl2.get(), vdl2);
     controller->addCollector(lora.get(), lora);
+    controller->addCollector(gmrs.get(), gmrs);
 
     for (Collector* c : collectors()) {
         connect(c, &Collector::eventDecoded, db, [this](const Event& e) { db->submit(e); });
@@ -102,7 +104,7 @@ Engine::~Engine()
 
 QList<Collector*> Engine::collectors() const
 {
-    return {aprs.get(), adsb.get(), mesh.get(), meshcore.get(), ism.get(), uat.get(), vdl2.get(), lora.get()};
+    return {aprs.get(), adsb.get(), mesh.get(), meshcore.get(), ism.get(), uat.get(), vdl2.get(), lora.get(), gmrs.get()};
 }
 
 void Engine::start()
@@ -119,6 +121,22 @@ void Engine::start()
     }
 }
 
+GmrsCollector::Options gmrsOptions(const AppSettings& s)
+{
+    GmrsCollector::Options o;
+    o.watch = s.gmrsWatch;
+    o.squelchDb = s.gmrsSquelchDb;
+    o.ctcss = s.gmrsCtcss;
+    o.dcs = s.gmrsDcs;
+    o.inverted = s.gmrsDcsInverted;
+    static const double share[] = {0.75, 0.6, 0.45};
+    o.minShare = share[std::clamp(s.gmrsSensitivity, 0, 2)];
+    o.data = s.gmrsData;
+    o.frs = s.gmrsFrs;
+    o.sound = s.gmrsSound;
+    return o;
+}
+
 double Engine::targetHz(const QString& source) const
 {
     if (source == kSourceAprs)
@@ -129,6 +147,8 @@ double Engine::targetHz(const QString& source) const
         return settings.meshFreqHz;
     if (source == QLatin1String("lora"))
         return settings.loraCenterHz;
+    if (source == QLatin1String("gmrs"))
+        return gmrs->centerHz() + GmrsCollector::kBelowHz;
     if (AppSettings::radioSources().contains(source)) {
         const QList<double> f = settings.radio(source).freqsHz;
         return f.isEmpty() ? 0 : f.first();
@@ -157,6 +177,9 @@ void Engine::applySettings()
     lora->setGain(settings.loraGainTenths);
     lora->setChannels(lora::meshChannelList(settings.meshDecodePublic, settings.meshChannels));
     controller->setPreferredDevice(QStringLiteral("lora"), settings.loraDeviceId);
+    gmrs->setOptions(gmrsOptions(settings));
+    gmrs->setGain(settings.gmrsGainTenths);
+    controller->setPreferredDevice(QStringLiteral("gmrs"), settings.gmrsDeviceId);
     meshcore->setModem(settings.meshcoreSf, settings.meshcoreBwHz);
     for (RadioCollector* c : std::initializer_list<RadioCollector*>{meshcore.get(), ism.get(), uat.get(), vdl2.get()}) {
         const AppSettings::Radio r = settings.radio(c->source());

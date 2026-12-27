@@ -149,6 +149,17 @@ void AppSettings::load(QSettings& s)
     loraDeviceId = s.value(QStringLiteral("lora/deviceId")).toString();
     loraGainTenths = s.value(QStringLiteral("lora/gainTenths"), d.loraGainTenths).toInt();
     loraPpm = s.value(QStringLiteral("lora/ppm"), 0).toInt();
+    gmrsWatch = std::clamp(s.value(QStringLiteral("gmrs/watch"), d.gmrsWatch).toInt(), -3, 29);
+    gmrsDeviceId = s.value(QStringLiteral("gmrs/deviceId")).toString();
+    gmrsGainTenths = s.value(QStringLiteral("gmrs/gainTenths"), d.gmrsGainTenths).toInt();
+    gmrsSquelchDb = std::clamp(s.value(QStringLiteral("gmrs/squelchDb"), d.gmrsSquelchDb).toDouble(), 3.0, 40.0);
+    gmrsCtcss = s.value(QStringLiteral("gmrs/ctcss"), true).toBool();
+    gmrsDcs = s.value(QStringLiteral("gmrs/dcs"), true).toBool();
+    gmrsDcsInverted = s.value(QStringLiteral("gmrs/dcsInverted"), true).toBool();
+    gmrsSensitivity = std::clamp(s.value(QStringLiteral("gmrs/sensitivity"), 1).toInt(), 0, 2);
+    gmrsData = s.value(QStringLiteral("gmrs/data"), true).toBool();
+    gmrsFrs = s.value(QStringLiteral("gmrs/frs"), false).toBool();
+    gmrsSound = s.value(QStringLiteral("gmrs/sound"), false).toBool();
     meshDecodePublic = s.value(QStringLiteral("mesh/decodePublic"), true).toBool();
     meshChannels.clear();
     for (const QString& stored : s.value(QStringLiteral("mesh/channels")).toStringList()) {
@@ -263,6 +274,17 @@ void AppSettings::save(QSettings& s) const
     s.setValue(QStringLiteral("lora/deviceId"), loraDeviceId);
     s.setValue(QStringLiteral("lora/gainTenths"), loraGainTenths);
     s.setValue(QStringLiteral("lora/ppm"), loraPpm);
+    s.setValue(QStringLiteral("gmrs/watch"), gmrsWatch);
+    s.setValue(QStringLiteral("gmrs/deviceId"), gmrsDeviceId);
+    s.setValue(QStringLiteral("gmrs/gainTenths"), gmrsGainTenths);
+    s.setValue(QStringLiteral("gmrs/squelchDb"), gmrsSquelchDb);
+    s.setValue(QStringLiteral("gmrs/ctcss"), gmrsCtcss);
+    s.setValue(QStringLiteral("gmrs/dcs"), gmrsDcs);
+    s.setValue(QStringLiteral("gmrs/dcsInverted"), gmrsDcsInverted);
+    s.setValue(QStringLiteral("gmrs/sensitivity"), gmrsSensitivity);
+    s.setValue(QStringLiteral("gmrs/data"), gmrsData);
+    s.setValue(QStringLiteral("gmrs/frs"), gmrsFrs);
+    s.setValue(QStringLiteral("gmrs/sound"), gmrsSound);
     s.setValue(QStringLiteral("mesh/decodePublic"), meshDecodePublic);
     QStringList storedChannels;
     for (const QString& c : meshChannels) {

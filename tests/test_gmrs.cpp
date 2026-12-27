@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 SDRInt contributors
+//
+// The GMRS tab's receiver: CTCSS tones and DCS codes told within a second,
+// the channels watched, FRS on or off, data in a transmission, a strong
+// neighbour's splash not taken for a transmission.
+#include "collectors/gmrs_collector.h"
+#include "decode/tone_squelch.h"
+
+#include <QtTest>
+#include <random>
+
+using namespace sdrint;
+using namespace sdrint::decode;
+using cf = std::complex<float>;
+
+namespace {
+
+constexpr double kAudio = 64000;
+
+// FM discriminator output (in units of 6 kHz) of a transmission: voice-like
+// audio and its tone or code
+std::vector<float> subAudio(double seconds, double tone, int dcs, bool invert, unsigned seed)
+{
+    std::mt19937 g(seed);
+    std::normal_distribution<float> n(0.f, 0.05f);
+    std::vector<float> x(size_t(seconds * kAudio));
+    const uint32_t w = dcs >= 0 ? dcsWord(dcs) : 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        const double t = double(i) / kAudio;
+        double sub = 0;
+        if (tone > 0)
+            sub = std::sin(2 * M_PI * tone * t);
+        else if (dcs >= 0)
+            sub = ((w >> (int(t * 134.4) % 23) & 1) != invert) ? 1 : -1;
+        const double voice = 0.35 * std::sin(2 * M_PI * 520 * t) * std::max(0.0, std::sin(2 * M_PI * 4 * t));
+        x[i] = float(voice + 500.0 / 6000 * sub) + n(g);
+    }
+    return x;
+}
+
+ToneSquelch::Result tell(const std::vector<float>& x, double upToSec, ToneSquelch::Options o = {})
+{
+    ToneSquelch s;
+    s.configure(kAudio, o);
+    s.process(x.data(), std::min(x.size(), size_t(upToSec * kAudio)));
+    return s.result();
+}
+
+// one GMRS transmission on the air
+struct Tx {
+    double hz;
+    double at, len;         // s
+    double tone = 0;
+    int dcs = -1;
+    bool dtmf = false;
+    double amp = 0.1;       // the noise is 0.01 a sample
+};
+
+std::vector<cf> air(const QList<Tx>& txs, double centerHz, double seconds)
+{
+    const double fs = GmrsCollector::kRate;
+    std::mt19937 g(7);
+    std::normal_distribution<float> d(0.f, 0.01f);
+    std::vector<cf> x(size_t(seconds * fs));
+    for (cf& v : x)
+        v = cf(d(g), d(g));
+    static const double rows[] = {697, 770, 852, 941}, cols[] = {1209, 1336, 1477};
+    for (const Tx& t : txs) {
+        const uint32_t w = t.dcs >= 0 ? dcsWord(t.dcs) : 0;
+        double ph = 0;
+        const size_t a = size_t(t.at * fs), b = std::min(x.size(), size_t((t.at + t.len) * fs));
+        for (size_t i = a; i < b; ++i) {
+            const double u = double(i - a) / fs, s = double(i) / fs;
+            double audio = 0;
+            if (t.dtmf) {
+                const int k = int(u / 0.14);
+                if (k < 4 && std::fmod(u, 0.14) < 0.08) {
+                    const int digit = "7351"[k] - '0', r = (digit - 1) / 3, c = (digit - 1) % 3;
+                    audio = 1100 * (std::sin(2 * M_PI * rows[r] * s) + std::sin(2 * M_PI * cols[c] * s));
+                }
+            } else {
+                audio = 2300 * std::sin(2 * M_PI * 520 * s) * std::max(0.0, std::sin(2 * M_PI * 4 * s));
+            }
+            if (t.tone > 0)
+                audio += 500 * std::sin(2 * M_PI * t.tone * s);
+            else if (t.dcs >= 0)
+                audio += (w >> (int(u * 134.4) % 23) & 1) ? 500 : -500;
+            ph += 2 * M_PI * (t.hz - centerHz + audio) / fs;
+            x[i] += float(t.amp) * cf(float(std::cos(ph)), float(std::sin(ph)));
+        }
+    }
+    return x;
+}
+
+struct Run {
+    QList<Event> events;
+    explicit Run(const GmrsCollector::Options& o, const QList<Tx>& txs, int side = 0, double seconds = 12)
+    {
+        GmrsCollector c;
+        c.setOptions(o);
+        QObject::connect(&c, &Collector::eventDecoded, [this](const Event& e) { events << e; });
+        const double center = GmrsCollector::centerOf(side);
+        c.startOffline(GmrsCollector::kRate, center, 1700000000000LL);
+        const std::vector<cf> x = air(txs, center, seconds);
+        for (size_t at = 0; at < x.size(); at += 16384)
+            c.processComplex(x.data() + at, std::min<size_t>(16384, x.size() - at));
+    }
+    QStringList heard() const
+    {
+        QStringList l;
+        for (const Event& e : events)
+            l << e.sourceId;
+        return l;
+    }
+};
+
+} // namespace
+
+class TestGmrs : public QObject {
+    Q_OBJECT
+private slots:
+    void channels()
+    {
+        const QVector<GmrsChannel>& l = gmrsChannels();
+        QCOMPARE(l.size(), 30);
+        QCOMPARE(l[0].hz, 462.550e6);
+        QCOMPARE(l[7].hz, 462.725e6);
+        QCOMPARE(l[8].hz, 467.550e6);
+        QVERIFY(l[8].input);
+        QCOMPARE(l[16].name, QStringLiteral("FRS 1"));
+        QCOMPARE(l[16].hz, 462.5625e6);
+        QCOMPARE(l[29].hz, 467.7125e6);
+        QCOMPARE(gmrsChannelAt(462.6125e6), 18);
+        // the eight are within reach of the centre, and clear of its spike
+        for (const GmrsChannel& c : l) {
+            const double off = c.hz - GmrsCollector::centerOf(c.side);
+            QVERIFY(off > 200e3 && off < 400e3);
+        }
+    }
+
+    void everyTone()
+    {
+        int n = 0;
+        for (double f : ctcssTones()) {
+            const ToneSquelch::Result r = tell(subAudio(1.2, f, -1, false, unsigned(n++)), 1.2);
+            QVERIFY2(r.toneHz == f, qPrintable(QStringLiteral("%1: %2").arg(f).arg(r.text())));
+        }
+    }
+
+    void dcs()
+    {
+        ToneSquelch::Options plain;
+        plain.inverted = false;
+        for (int code : {023, 0265, 0411, 0754}) {
+            const ToneSquelch::Result r = tell(subAudio(1.5, 0, code, false, 3), 1.5, plain);
+            QCOMPARE(r.text(), QStringLiteral("DCS ") + ToneSquelch::dcsText(code, false));
+            QCOMPARE(r.toneHz, 0.0);
+        }
+        // every standard code sent inverted is another sent as is: 047I is 023N
+        for (int code : dcsCodes())
+            QVERIFY2(ToneSquelch::invertedTwin(code) >= 0, qPrintable(QString::number(code, 8)));
+        QCOMPARE(ToneSquelch::invertedTwin(023), 047);
+        QCOMPARE(tell(subAudio(1.5, 0, 047, true, 4), 1.5).text(), QStringLiteral("DCS 023N (047I)"));
+        QCOMPARE(tell(subAudio(1.5, 0, 023, true, 4), 1.5, plain).text(), QStringLiteral("DCS 047N"));
+    }
+
+    void options()
+    {
+        ToneSquelch::Options o;
+        o.ctcss = false;
+        QVERIFY(!tell(subAudio(2, 141.3, -1, false, 1), 2, o).any());
+        o = {};
+        o.dcs = false;
+        QVERIFY(!tell(subAudio(2, 0, 023, false, 1), 2, o).any());
+        // voice alone: no tone
+        QVERIFY(!tell(subAudio(3, 0, -1, false, 2), 3).any());
+    }
+
+    void transmissions()
+    {
+        GmrsCollector::Options o;
+        o.watch = GmrsCollector::Channels;
+        const Run r(o, {{462.650e6, 1.0, 3.0, 141.3}, {462.600e6, 2.0, 3.0, 0, 023}, {462.700e6, 6.0, 1.5, 100.0, -1, true}, {462.6125e6, 8.5, 2.5}});
+        const QStringList h = r.heard();
+        QVERIFY2(h.contains(QStringLiteral("GMRS 19 · CTCSS 141.3 Hz")), qPrintable(h.join(u'\n')));
+        QVERIFY2(h.contains(QStringLiteral("GMRS 17 · DCS 023N (047I)")), qPrintable(h.join(u'\n')));
+        QVERIFY2(h.contains(QStringLiteral("GMRS 21 · CTCSS 100.0 Hz")), qPrintable(h.join(u'\n')));
+        QCOMPARE(h.size(), 3);   // FRS 3 is not watched
+        for (const Event& e : r.events) {
+            QCOMPARE(e.source, kSourceVoice);
+            QCOMPARE(receiverOf(e), QStringLiteral("gmrs"));
+            if (e.name.startsWith(QLatin1String("GMRS 19"))) {
+                QCOMPARE(e.payload.value(QStringLiteral("ctcss_hz")).toDouble(), 141.3);
+                QVERIFY(std::fabs(e.payload.value(QStringLiteral("duration_s")).toDouble() - 3.0) < 0.5);
+            }
+            if (e.name.startsWith(QLatin1String("GMRS 21")))
+                QVERIFY2(e.summary.contains(QLatin1String("DTMF: 7351")), qPrintable(e.summary));
+        }
+    }
+
+    void dataOff()
+    {
+        GmrsCollector::Options o;
+        o.watch = GmrsCollector::Channels;
+        o.data = false;
+        const Run r(o, {{462.700e6, 1.0, 1.5, 100.0, -1, true}}, 0, 4);
+        QCOMPARE(r.events.size(), 1);
+        QVERIFY(!r.events[0].summary.contains(QLatin1String("DTMF")));
+    }
+
+    void frsAndOneChannel()
+    {
+        GmrsCollector::Options o;
+        o.watch = GmrsCollector::Channels;
+        o.frs = true;
+        const Run frs(o, {{462.6125e6, 1.0, 2.5}}, 0, 5);
+        QCOMPARE(frs.heard(), QStringList{QStringLiteral("FRS 3")});
+        o.watch = gmrsChannelAt(462.650e6);
+        const Run one(o, {{462.650e6, 1.0, 2.0, 141.3}, {462.600e6, 1.0, 2.0, 0, 023}}, 0, 5);
+        QCOMPARE(one.heard(), QStringList{QStringLiteral("GMRS 19 · CTCSS 141.3 Hz")});
+    }
+
+    void inputs()
+    {
+        GmrsCollector::Options o;
+        o.watch = GmrsCollector::Inputs;
+        const Run r(o, {{467.700e6, 1.0, 2.5, 0, 0411}}, 1, 5);
+        ToneSquelch::Result want;
+        want.dcsCode = 0411;
+        want.twin = ToneSquelch::invertedTwin(0411);
+        QCOMPARE(r.heard(), QStringList{QStringLiteral("GMRS 21 in · ") + want.text()});
+        QVERIFY(r.events[0].payload.value(QStringLiteral("repeater_input")).toBool());
+    }
+
+    void noSplash()
+    {
+        // very strong on GMRS 19: its FRS neighbours 12.5 kHz away stay quiet
+        GmrsCollector::Options o;
+        o.watch = GmrsCollector::Channels;
+        o.frs = true;
+        const Run r(o, {{462.650e6, 1.0, 3.0, 141.3, -1, false, 1.0}}, 0, 5);
+        QCOMPARE(r.heard(), QStringList{QStringLiteral("GMRS 19 · CTCSS 141.3 Hz")});
+    }
+
+    void weak()
+    {
+        // about 14 dB above the noise in the channel
+        GmrsCollector::Options o;
+        o.watch = GmrsCollector::Channels;
+        const Run r(o, {{462.650e6, 1.0, 3.0, 141.3, -1, false, 0.008}, {462.575e6, 1.0, 3.0, 0, 0265, false, 0.008}}, 0, 5);
+        QStringList h = r.heard();
+        h.sort();
+        QCOMPARE(h, (QStringList{QStringLiteral("GMRS 16 · DCS 265N (") + ToneSquelch::dcsText(ToneSquelch::invertedTwin(0265), true) + u')',
+                                 QStringLiteral("GMRS 19 · CTCSS 141.3 Hz")}));
+    }
+
+    void tooShort()
+    {
+        // under a second with a tone: too little to tell it, which is not "no tone"
+        GmrsCollector::Options o;
+        o.watch = GmrsCollector::Channels;
+        const Run r(o, {{462.650e6, 1.0, 0.6, 141.3}, {462.700e6, 2.0, 2.5}}, 0, 6);
+        QCOMPARE(r.events.size(), 2);
+        for (const Event& e : r.events)
+            QVERIFY2(e.summary.contains(e.name.startsWith(QLatin1String("GMRS 19")) ? QLatin1String("tone not caught") : QLatin1String("no tone")), qPrintable(e.summary));
+    }
+
+    void quiet()
+    {
+        GmrsCollector::Options o;
+        o.frs = true;
+        const Run r(o, {}, 0, 10);
+        QVERIFY2(r.events.isEmpty(), qPrintable(r.heard().join(u'\n')));
+    }
+};
+
+QTEST_MAIN(TestGmrs)
+#include "test_gmrs.moc"

@@ -629,6 +629,18 @@ constexpr int kDcs[] = {023, 025, 026, 031, 032, 036, 043, 047, 051, 053, 054, 0
                         0731, 0732, 0734, 0743, 0754};
 } // namespace
 
+const std::vector<double>& ctcssTones()
+{
+    static const std::vector<double> t(std::begin(kTones), std::end(kTones));
+    return t;
+}
+
+const std::vector<int>& dcsCodes()
+{
+    static const std::vector<int> c(std::begin(kDcs), std::end(kDcs));
+    return c;
+}
+
 uint32_t dcsWord(int code)
 {
     const uint32_t d = 0x800u | uint32_t(code & 0x1FF);

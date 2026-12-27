@@ -39,6 +39,8 @@ QString sourceName(const QString& s)
         return QStringLiteral("VDL2");
     if (s == QLatin1String("lora"))
         return QStringLiteral("LoRa");
+    if (s == QLatin1String("gmrs"))
+        return QStringLiteral("GMRS");
     return s;
 }
 

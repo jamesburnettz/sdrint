@@ -9,6 +9,7 @@
 #include "codec/codecs.h"
 #include "collectors/adsb_collector.h"
 #include "collectors/aprs_collector.h"
+#include "collectors/gmrs_collector.h"
 #include "collectors/lora_collector.h"
 #include "collectors/mesh_collector.h"
 #include "collectors/monitor_controller.h"
@@ -31,6 +32,9 @@ struct EngineOptions {
     bool simulate = false;
     int simulatedDongles = 1;
 };
+
+// The GMRS tab's settings, as its receiver takes them.
+GmrsCollector::Options gmrsOptions(const AppSettings& s);
 
 class Engine : public QObject {
     Q_OBJECT
@@ -61,6 +65,7 @@ public:
     std::shared_ptr<MeshCollector> mesh;
     std::shared_ptr<MeshcoreCollector> meshcore;
     std::shared_ptr<LoraCollector> lora;   // the LoRa tab
+    std::shared_ptr<GmrsCollector> gmrs;   // the GMRS tab
     std::shared_ptr<IsmCollector> ism;
     std::shared_ptr<UatCollector> uat;
     std::shared_ptr<Vdl2Collector> vdl2;

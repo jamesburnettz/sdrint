@@ -143,6 +143,8 @@ private:
 
 // ---- CTCSS and DCS. Input: FM discriminator output.
 uint32_t dcsWord(int octalCode);   // 23 bits, sent lowest bit first
+const std::vector<double>& ctcssTones();   // the 42 standard tones, Hz
+const std::vector<int>& dcsCodes();        // the 104 standard codes (octal values)
 class Subtone {
 public:
     void configure(double rate, Report r);

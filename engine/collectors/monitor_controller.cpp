@@ -297,7 +297,7 @@ void MonitorController::startAll()
     QSet<QString> devices;
     for (const QString& s : std::as_const(m_order)) {
         Entry& e = m_entries[s];
-        if (!devicePresent(e.assigned) || s == QLatin1String("lora"))   // the LoRa tab is started on its tab
+        if (!devicePresent(e.assigned) || s == QLatin1String("lora") || s == QLatin1String("gmrs"))   // started on their tabs
             continue;
         e.wanted = true;
         devices.insert(e.assigned);

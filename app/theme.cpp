@@ -53,6 +53,8 @@ QColor ThemeColors::source(const QString& id) const
         return adsb;
     if (id == QLatin1String("lora"))
         return mesh;
+    if (id == QLatin1String("gmrs"))
+        return QColor(0x3f, 0xb8, 0xa8);
     if (id == kSourceVoice)
         return QColor(0x9a, 0x7a, 0xe0);
     return accent;

@@ -38,6 +38,15 @@ struct AppSettings {
     QString loraDeviceId;
     int loraGainTenths = -1;
     int loraPpm = 0;
+    // the GMRS tab: what it watches (GmrsCollector::Watch, or a channel's
+    // index), with which dongle, and how
+    int gmrsWatch = -3;
+    QString gmrsDeviceId;
+    int gmrsGainTenths = -1;
+    double gmrsSquelchDb = 8;
+    bool gmrsCtcss = true, gmrsDcs = true, gmrsDcsInverted = true;
+    int gmrsSensitivity = 1;   // 0: strict, 1: normal, 2: weak signals
+    bool gmrsData = true, gmrsFrs = false, gmrsSound = false;
     std::optional<double> homeLat;
     std::optional<double> homeLon;
 

@@ -103,6 +103,11 @@ void RadioCollector::process(const dsp::cf* x, size_t n)
     }
 }
 
+void RadioCollector::setTapCenter(double hz)
+{
+    m_tap.setCenter(hz, 0, false);
+}
+
 qint64 RadioCollector::sampleTimeMs() const
 {
     if (m_offline && m_rateNow > 0)

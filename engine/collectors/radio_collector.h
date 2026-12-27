@@ -59,6 +59,7 @@ protected:
     void noteBad(quint64 n = 1) { m_badCrc.fetch_add(n); }
     void noteValid(quint64 n = 1) { m_valid.fetch_add(n); }   // a good packet that is not stored
     QList<double> m_freqs;            // copy taken at stream start (device thread)
+    void setTapCenter(double hz);     // the dongle was retuned in the stream (device thread)
 
 private:
     void process(const dsp::cf* x, size_t n);
