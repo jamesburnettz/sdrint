@@ -1693,8 +1693,13 @@ RadioManager::FollowInfo RadioManager::follow(quint64 id) const
             f.active = c->active;
             f.call = c->call;
             f.quality = c->quality;
-            if (c->dec)
+            if (c->dec) {
                 f.protocol = c->dec->protocol();
+                f.p25All = c->dec->p25Tally(decode::Decoder::Span::All);
+                const decode::P25Tally& b = c->p25Before;
+                f.p25Call = {std::max(0, f.p25All.p1Frames - b.p1Frames), std::max(0, f.p25All.p1Ee - b.p1Ee),
+                             std::max(0, f.p25All.p2Bursts - b.p2Bursts), std::max(0, f.p25All.p2Bad - b.p2Bad)};
+            }
             if (const Rx* rx = c->active ? rxOf(c->id) : nullptr) {
                 f.received = true;
                 f.device = rx->device;
@@ -1806,6 +1811,7 @@ void RadioManager::startCall(Sig& parent, const decode::P25Grant& g, qint64 now)
     c->firstTalk = 0;
     c->quality = -1;
     c->active = true;
+    c->p25Before = c->dec->p25Tally(decode::Decoder::Span::All);
     ++s->calls;
     c->dec->setP25System(s->dec->p25System());
     c->dec->setSlot(c->freqHz, g.slot);

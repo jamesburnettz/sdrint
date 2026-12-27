@@ -4,6 +4,7 @@
 
 #include "app_context.h"
 #include "codec/codecs.h"
+#include "device/dongle_label.h"
 #include "helpers.h"
 #include "theme.h"
 #include "widgets/dongle_picker.h"
@@ -31,6 +32,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSignalBlocker>
+#include <QShortcut>
 #include <QSlider>
 #include <QSplitter>
 #include <QStandardPaths>
@@ -147,7 +149,17 @@ SignalTab::SignalTab(AppContext* ctx, quint64 id, QWidget* parent)
     }
     m_zoomText = mutedLabel(QString(), upper);
     tools->addWidget(m_zoomText);
+    m_ppm = new QPushButton(tr("PPM"), upper);
+    m_ppm->setCheckable(true);
+    m_ppm->setMaximumWidth(m_ppm->fontMetrics().horizontalAdvance(m_ppm->text()) + 28);
+    m_ppm->setToolTip(tr("Measure the dongle's frequency error: tune to a signal whose exact frequency you know "
+                         "(a control channel, a repeater), press PPM, and click the middle of that signal"));
+    tools->addWidget(m_ppm);
     specBox->addLayout(tools);
+    m_ppmHint = new QLabel(upper);
+    m_ppmHint->setWordWrap(true);
+    m_ppmHint->hide();
+    specBox->addWidget(m_ppmHint);
     m_spec = new SpectrumView(kSourceRadio, upper);
     m_spec->setWaterfall(true);
     m_spec->setAverage(false);
@@ -161,11 +173,16 @@ SignalTab::SignalTab(AppContext* ctx, quint64 id, QWidget* parent)
     auto* cv = new QVBoxLayout(card);
     cv->setContentsMargins(12, 10, 12, 10);
     cv->addWidget(m_state);
+    const QString eeTip = tr("EE frames: P25 Phase 1 frames whose header (DUID) did not decode, shown as \"duid:EE\" in the raw log; "
+                             "those frames are lost. Bad bursts: Phase 2 bursts that failed their error check (\"ERR\"); "
+                             "Phase 2 has no DUID, so no EE. Fewer is better: a few percent is good, over 20 % misses messages. "
+                             "Frequency correction (Settings ▸ Dongles), the antenna and the gain help.");
     m_info = new QLabel(card);
     m_info->setTextFormat(Qt::RichText);
     m_info->setWordWrap(true);
     m_info->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     m_info->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_info->setToolTip(eeTip);
     cv->addWidget(m_info);
     m_followOn = new QCheckBox(tr("Follow calls"), card);
     m_followOn->setToolTip(tr("Tune to each call this control channel announces and come back when it is over.\n"
@@ -184,6 +201,7 @@ SignalTab::SignalTab(AppContext* ctx, quint64 id, QWidget* parent)
     m_followInfo->setWordWrap(true);
     m_followInfo->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     m_followInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_followInfo->setToolTip(eeTip);
     cv->addWidget(m_followInfo);
     cv->addStretch();
     uh->addWidget(card);
@@ -261,7 +279,17 @@ SignalTab::SignalTab(AppContext* ctx, quint64 id, QWidget* parent)
         if (hz > 0)
             zoomAt(steps, hz, across);
     });
+    connect(m_ppm, &QPushButton::clicked, this, [this](bool on) { pickPpm(on); });
+    auto* esc = new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] {
+        if (m_ppmPick)
+            pickPpm(false);
+    });
+    esc->setContext(Qt::WidgetWithChildrenShortcut);
     connect(m_spec, &SpectrumView::clicked, this, [this](double hz, double hzPerPixel) {
+        if (m_ppmPick) {
+            measurePpm(hz);
+            return;
+        }
         // where the line is; on a channel, if there is one within a few pixels
         const radio::Mode mode = m_radio->mode(m_id);
         const double channel = radio::snapFrequency(hz, mode == radio::Mode::Wfm ? 180e3 : 12500);
@@ -507,6 +535,24 @@ void SignalTab::refresh()
         html += QStringLiteral("<tr><td style='color:%1; padding-right:12px'>%2</td><td%3><b>%4</b></td></tr>")
                     .arg(t.muted.name(), k.toHtmlEscaped(), c.isValid() ? QStringLiteral(" style='color:%1'").arg(c.name()) : QString(), val.toHtmlEscaped());
     };
+    // P25: how many frames arrive whole. "x of y · z %", coloured by how bad.
+    auto share = [&](int bad, int all) -> std::pair<QString, QColor> {
+        if (all <= 0)
+            return {QStringLiteral("–"), QColor()};
+        const double pc = 100.0 * bad / all;
+        return {tr("%1 of %2 · %3 %").arg(fmtCount(bad), fmtCount(all)).arg(pc, 0, 'f', pc < 10 ? 1 : 0),
+                pc < 5 ? t.ok : pc < 20 ? t.warn : t.bad};
+    };
+    auto tally = [&](const QString& what, const decode::P25Tally& c, bool always) {
+        if (c.p1Frames > 0 || (always && c.p2Bursts == 0)) {
+            const auto [text, colour] = share(c.p1Ee, c.p1Frames);
+            fact(tr("EE frames %1").arg(what), text, colour);
+        }
+        if (c.p2Bursts > 0) {
+            const auto [text, colour] = share(c.p2Bad, c.p2Bursts);
+            fact(tr("Bad bursts %1").arg(what), text, colour);
+        }
+    };
     const bool current = s.value(QStringLiteral("live")).toBool();
     if (current) {
         for (const QJsonValue& m : s.value(QStringLiteral("meta")).toArray())
@@ -524,6 +570,10 @@ void SignalTab::refresh()
     if (const QString sys = d->p25System(); sys.size() == 11 && m_proto.startsWith(QLatin1String("P25"))) {
         fact(tr("WACN"), sys.left(5));
         fact(tr("System"), sys.mid(5, 3));
+    }
+    if (const decode::P25Tally c = d->p25Tally(decode::Decoder::Span::SinceTuned); c.any() || m_proto.startsWith(QLatin1String("P25"))) {
+        tally(tr("since tuned"), c, true);
+        tally(tr("last minute"), d->p25Tally(decode::Decoder::Span::LastMinute), true);
     }
     if (!mod.name.isEmpty())
         fact(tr("Modulation"), mod.name);
@@ -568,8 +618,84 @@ void SignalTab::refresh()
              missing ? t.warn : QColor());
         const int q = f.quality;
         fact(tr("Received intact"), q < 0 ? none : tr("%1 %").arg(q), q < 0 ? QColor() : q > 80 ? t.ok : q > 40 ? t.warn : t.bad);
+        tally(tr("this call"), f.p25Call, true);
+        if (f.calls > 1)
+            tally(tr("all calls"), f.p25All, true);
         html += QStringLiteral("</table>");
         m_followInfo->setText(html);
+    }
+}
+
+void SignalTab::pickPpm(bool on)
+{
+    const QString dev = m_radio->status(m_id).device;
+    if (on && dev.isEmpty()) {
+        QMessageBox::information(this, tr("PPM"), tr("This signal has no dongle at the moment. Put it on air first (Listen now)."));
+        on = false;
+    }
+    m_ppmPick = on;
+    m_ppm->setChecked(on);
+    m_spec->setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
+    m_ppmHint->setVisible(on);
+    if (on)
+        m_ppmHint->setText(tr("<b>PPM:</b> click the middle of the signal that is really on <b>%1</b>, in the spectrum or the waterfall. "
+                              "Zoom in first for a finer pick. Esc cancels.")
+                               .arg(fmtMHz(m_radio->frequency(m_id), 4)));
+}
+
+// The signal clicked is really on the frequency tuned to: how far off it is
+// shown is the dongle's error, on top of the correction it has now.
+void SignalTab::measurePpm(double hz)
+{
+    pickPpm(false);
+    const QString dev = m_radio->status(m_id).device;
+    if (dev.isEmpty())
+        return;
+    const double truth = m_radio->frequency(m_id);
+    const double half = std::max(3000.0, radio::halfBandwidthHz(m_radio->mode(m_id)));
+    const double seen = m_spec->centreNear(hz, half);
+    radio::RadioManager::Config cfg = m_radio->config();
+    const int now = cfg.ppm.value(dev, 0);
+    const double error = (truth - seen) / truth * 1e6;   // a crystal that runs fast shows signals low
+    const int want = std::clamp(int(std::lround(now + error)), -200, 200);
+    const QHash<QString, QString> labels = device::dongleLabels(m_ctx->engine()->controller->devices());
+    const QString name = labels.value(dev, dev);
+
+    QMessageBox box(this);
+    box.setWindowTitle(tr("PPM · %1").arg(name));
+    box.setIcon(QMessageBox::Question);
+    auto* save = box.addButton(tr("Save"), QMessageBox::AcceptRole);
+    auto* retry = box.addButton(tr("Retry"), QMessageBox::ActionRole);
+    box.addButton(QMessageBox::Cancel);
+    const double off = seen - truth;
+    if (std::fabs(error) > 150) {   // more than any dongle is off: another signal
+        save->setEnabled(false);
+        box.setText(tr("The signal picked is %1 kHz from %2, more than a dongle is off. "
+                       "Tune to the exact frequency of the signal, or pick the one that is there.")
+                        .arg(off / 1e3, 0, 'f', 1)
+                        .arg(fmtMHz(truth, 4)));
+    } else {
+        box.setText(tr("<b>%1</b><br><br>The signal shows at %2 MHz, %3 Hz %4 %5: "
+                       "the dongle is %6 ppm off with its correction now.<br><br>"
+                       "Correction: <b>%7 ppm → %8 ppm</b>")
+                        .arg(name.toHtmlEscaped())
+                        .arg(seen / 1e6, 0, 'f', 5)
+                        .arg(std::abs(std::lround(off)))
+                        .arg(off >= 0 ? tr("above") : tr("below"))
+                        .arg(fmtMHz(truth, 4))
+                        .arg(error, 0, 'f', 1)
+                        .arg(now)
+                        .arg(want));
+        box.setInformativeText(tr("Saving restarts what uses this dongle. Retry picks again; "
+                                  "check that the signal now sits on the line, and nudge by 1 ppm if not."));
+    }
+    box.setDefaultButton(save->isEnabled() ? save : retry);
+    box.exec();
+    if (box.clickedButton() == save) {
+        cfg.ppm[dev] = want;
+        m_radio->setConfig(cfg);
+    } else if (box.clickedButton() == retry) {
+        pickPpm(true);
     }
 }
 

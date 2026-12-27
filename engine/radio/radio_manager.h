@@ -87,6 +87,7 @@ public:
         int quality = -1;       // percent of it received intact; -1: not known
         QString protocol;        // what the call was decoded as; empty: not yet
         int calls = 0;
+        decode::P25Tally p25Call, p25All;   // frames of the latest call, and of all followed
     };
 
     RadioManager(device::DeviceArbiter* arbiter, MonitorController* controller, dsp::SpectrumBus* bus,
@@ -239,6 +240,7 @@ private:
         int quality = -1;          // percent of the call received intact; kept when it is over
         qint64 callSince = 0;
         qint64 firstTalk = 0;      // a followed call: when its voice was first heard; 0: not yet
+        decode::P25Tally p25Before;   // a followed call: the decoder's P25 frames before it
         int calls = 0;
         QHash<quint32, qint64> skip;   // talkgroups found to be encrypted -> until
         struct Waiting {

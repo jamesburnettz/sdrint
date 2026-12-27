@@ -449,7 +449,61 @@ void Decoder::forget()
         t->held.clear();
         t->lockedUntil = 0;
         t->endNext = false;
+        t->tuned = {};
+        t->recent.clear();
     }
+}
+
+char p25FrameKind(const QString& line)
+{
+    static const QRegularExpression burst(QStringLiteral("P25p2 +(LCH \\d|SACCH|FACCH)"));
+    if (line.contains(QLatin1String("Sync:")) && line.contains(QLatin1String("P25p1")))
+        return line.contains(QLatin1String("duid:EE")) ? 'E' : '1';
+    if (line.contains(burst))
+        return line.contains(QLatin1String("ERR")) ? 'B' : '2';
+    return 0;
+}
+
+void Decoder::countP25(Tool* t, const QString& line)
+{
+    const char kind = p25FrameKind(line);
+    if (!kind)
+        return;
+    for (P25Tally* c : {&t->tuned, &t->all}) {
+        c->p1Frames += kind == '1' || kind == 'E';
+        c->p1Ee += kind == 'E';
+        c->p2Bursts += kind == '2' || kind == 'B';
+        c->p2Bad += kind == 'B';
+    }
+    const qint64 now = nowMs();
+    t->recent.emplace_back(now, kind);
+    while (!t->recent.empty() && now - t->recent.front().first > 60000)
+        t->recent.pop_front();
+}
+
+P25Tally Decoder::p25Tally(Span span) const
+{
+    P25Tally best;
+    const qint64 now = nowMs();
+    for (const auto& t : m_tools) {
+        P25Tally c;
+        if (span == Span::SinceTuned)
+            c = t->tuned;
+        else if (span == Span::All)
+            c = t->all;
+        else
+            for (const auto& [at, kind] : t->recent) {
+                if (now - at > 60000)
+                    continue;
+                c.p1Frames += kind == '1' || kind == 'E';
+                c.p1Ee += kind == 'E';
+                c.p2Bursts += kind == '2' || kind == 'B';
+                c.p2Bad += kind == 'B';
+            }
+        if (c.p1Frames + c.p2Bursts > best.p1Frames + best.p2Bursts)
+            best = c;
+    }
+    return best;
 }
 
 void Decoder::feed(const TapPtr& b)
@@ -534,6 +588,7 @@ void Decoder::voiceLine(Tool* t, const QString& raw)
         line.remove(counter);
     if (line.trimmed().isEmpty() || line.contains(QLatin1String("no sync")))
         return;
+    countP25(t, line);
     noteEnd(t, line);
     const VoiceLine v = parseVoiceLine(line);
     if (!v.protocol.isEmpty())

@@ -538,6 +538,20 @@ private slots:
         QVERIFY(parseVoiceLine(QStringLiteral(" TG=0010011 Src=0000243 Channel Code=31")).good);
     }
 
+    // EE frames and bad Phase 2 bursts, as the decoders print them
+    void p25Frames()
+    {
+        QCOMPARE(p25FrameKind(QStringLiteral("Sync: +P25p1 WACN: 924C9; SYS: 00A; NAC/CC: B77; RFSS: 010; Site: 010;  TSBK ")), '1');
+        QCOMPARE(p25FrameKind(QStringLiteral("Sync: +P25p1 WACN: 924C9; SYS: 00A; NAC/CC: B77; RFSS: 010; Site: 010;  duid:EE ")), 'E');
+        QCOMPARE(p25FrameKind(QStringLiteral("Sync: +P25p1 WACN: 924C9; SYS: 00A; NAC/CC: B77; RFSS: 010; Site: 010;  MPDU")), '1');
+        QCOMPARE(p25FrameKind(QStringLiteral("       P25p2 LCH 0  R-S ERR Fs")), 'B');
+        QCOMPARE(p25FrameKind(QStringLiteral("       P25p2 LCH 1  MAC_IDLE ")), '2');
+        QCOMPARE(p25FrameKind(QStringLiteral("       P25p2 SACCH  MAC_ACTIVE ")), '2');
+        QCOMPARE(p25FrameKind(QStringLiteral("Sync: +P25p2 WACN: 924C9; SYS: 00A; NAC/CC: B77; ")), char(0));   // a superframe, not a burst
+        QCOMPARE(p25FrameKind(QStringLiteral(" P25 Data Header CRC Error")), char(0));
+        QCOMPARE(p25FrameKind(QStringLiteral("Sync: +DMR   slot1  [slot2] | Color Code=05 | IDLE")), char(0));
+    }
+
     void controlChannels()
     {
         QVERIFY(channelMark(QStringLiteral("Sync: +P25p1  NAC: [2A1]  TSBK")) > 0);
