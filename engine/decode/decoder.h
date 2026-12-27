@@ -183,6 +183,7 @@ public:
     // P25 frames of the decoder that hears the most of them
     enum class Span { SinceTuned, LastMinute, All };
     P25Tally p25Tally(Span span) const;
+    void resetP25Tally();   // another dongle: its counts start again
     int baud() const;
 
 public slots:

@@ -241,6 +241,7 @@ private:
         qint64 callSince = 0;
         qint64 firstTalk = 0;      // a followed call: when its voice was first heard; 0: not yet
         decode::P25Tally p25Before;   // a followed call: the decoder's P25 frames before it
+        QString countedOn;         // the dongle its P25 counts are of (the last one it had)
         int calls = 0;
         QHash<quint32, qint64> skip;   // talkgroups found to be encrypted -> until
         struct Waiting {

@@ -481,6 +481,15 @@ void Decoder::countP25(Tool* t, const QString& line)
         t->recent.pop_front();
 }
 
+void Decoder::resetP25Tally()
+{
+    for (auto& t : m_tools) {
+        t->tuned = {};
+        t->all = {};
+        t->recent.clear();
+    }
+}
+
 P25Tally Decoder::p25Tally(Span span) const
 {
     P25Tally best;
