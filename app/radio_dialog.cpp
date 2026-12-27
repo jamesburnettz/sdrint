@@ -54,7 +54,7 @@ RadioDialog::RadioDialog(AppContext* ctx, QWidget* parent) : QDialog(parent)
         s->setRange(-200, 200);
         s->setSuffix(tr(" ppm"));
         s->setValue(cfg.ppm.value(d.id, 0));
-        s->setToolTip(tr("Frequency correction of this dongle"));
+        s->setToolTip(tr("Frequency correction of this dongle, for everything in sdrint that uses it. The PPM button on a signal measures it."));
         ppm.insert(d.id, s);
         box->addWidget(l);
         form->addRow(box);

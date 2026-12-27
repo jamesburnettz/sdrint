@@ -69,6 +69,9 @@ Engine::Engine(const EngineOptions& opts, QObject* parent) : QObject(parent), op
     codecs->loadInstalled();   // before any voice is decoded
     radio = new radio::RadioManager(arbiter, controller, bus, this);
     radio->load(AppPaths::dataDir());
+    adoptReceiverPpm();
+    controller->setDevicePpm(radio->config().ppm);
+    connect(radio, &radio::RadioManager::configChanged, controller, [this] { controller->setDevicePpm(radio->config().ppm); });
     connect(radio, &radio::RadioManager::event, this, [this](const Event& e) {
         db->submit(e);
         emit eventDecoded(e);
@@ -144,14 +147,11 @@ void Engine::applySettings()
     aprs->setFrequency(settings.aprsFreqHz);
     aprs->setOffset(settings.aprsOffsetHz);
     aprs->setGain(settings.aprsGainTenths);
-    aprs->setPpm(settings.aprsPpm);
     adsb->setGain(settings.adsbGainTenths);
-    adsb->setPpm(settings.adsbPpm);
     adsb->setHome(settings.homeLat, settings.homeLon);
     mesh->setFrequency(settings.meshFreqHz);
     mesh->setPreset(settings.meshPreset);
     mesh->setGain(settings.meshGainTenths);
-    mesh->setPpm(settings.meshPpm);
     mesh->setChannels(lora::meshChannelList(settings.meshDecodePublic, settings.meshChannels));
     lora->setFrequencies({settings.loraCenterHz});
     lora->setGain(settings.loraGainTenths);
@@ -163,7 +163,6 @@ void Engine::applySettings()
         const AppSettings::Radio r = settings.radio(c->source());
         c->setFrequencies(r.freqsHz);
         c->setGain(r.gainTenths);
-        c->setPpm(r.ppm);
         controller->setPreferredDevice(c->source(), r.deviceId);
     }
     for (Collector* c : collectors())
@@ -183,6 +182,31 @@ void Engine::applySettings()
         if (settings.homeLat && settings.homeLon)
             world->setHome(*settings.homeLat, *settings.homeLon);
     }
+}
+
+void Engine::adoptReceiverPpm()
+{
+    radio::RadioManager::Config cfg = radio->config();
+    bool moved = false, cleared = false;
+    auto adopt = [&](int& ppm, const QString& device) {
+        if (ppm == 0)
+            return;
+        if (!device.isEmpty() && !cfg.ppm.contains(device)) {
+            cfg.ppm[device] = ppm;
+            moved = true;
+        }
+        ppm = 0;
+        cleared = true;
+    };
+    adopt(settings.aprsPpm, settings.aprsDeviceId);
+    adopt(settings.adsbPpm, settings.adsbDeviceId);
+    adopt(settings.meshPpm, settings.meshDeviceId);
+    for (const QString& src : AppSettings::radioSources())
+        adopt(settings.radio(src).ppm, settings.radio(src).deviceId);
+    if (moved)
+        radio->setConfig(cfg);
+    if (cleared)
+        saveSettings();
 }
 
 void Engine::saveSettings()

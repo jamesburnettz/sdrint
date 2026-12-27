@@ -181,6 +181,7 @@ void RadioManager::setConfig(const Config& c)
         for (const auto& rx : std::as_const(m_rx))
             rx->running = false;   // opened again with the new settings
     replanSoon();
+    emit configChanged();
     emit changed();
 }
 
@@ -1954,6 +1955,15 @@ void RadioManager::tick()
     scanTick();
     const qint64 now = nowMs();
     for (const auto& s : std::as_const(m_sigs)) {
+        // On another dongle, the EE counts start again: they say how well
+        // this dongle receives. A pause without one changes nothing.
+        if (const Rx* rx = rxOf(s->id); rx && !rx->device.isEmpty() && rx->device != s->countedOn) {
+            if (!s->countedOn.isEmpty() && s->dec) {
+                s->dec->resetP25Tally();
+                s->p25Before = {};
+            }
+            s->countedOn = rx->device;
+        }
         if (s->parent) {
             if (!s->active)
                 continue;

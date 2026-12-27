@@ -203,6 +203,7 @@ public:
 
 signals:
     void changed();
+    void configChanged();   // setConfig(): the dongles' corrections, gain, ...
     void audio(const QByteArray& pcm);                    // of the signal in front, 32 kHz
     void signalAudio(quint64 id, const QByteArray& pcm);  // of every one (recording)
     void chunk(const sdrint::radio::SweepChunk& c);
@@ -242,6 +243,7 @@ private:
         qint64 callSince = 0;
         qint64 firstTalk = 0;      // a followed call: when its voice was first heard; 0: not yet
         decode::P25Tally p25Before;   // a followed call: the decoder's P25 frames before it
+        QString countedOn;         // the dongle its P25 counts are of (the last one it had)
         int calls = 0;
         QHash<quint32, qint64> skip;   // talkgroups found to be encrypted -> until
         struct Waiting {

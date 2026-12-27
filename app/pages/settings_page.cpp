@@ -279,14 +279,6 @@ QDoubleSpinBox* freqBox(QWidget* parent)
     return b;
 }
 
-QSpinBox* ppmBox(QWidget* parent)
-{
-    auto* b = new QSpinBox(parent);
-    b->setRange(-200, 200);
-    b->setSuffix(QStringLiteral(" ppm"));
-    return b;
-}
-
 QSpinBox* secondsBox(int lo, int hi, QWidget* parent)
 {
     auto* b = new QSpinBox(parent);
@@ -334,17 +326,14 @@ struct SettingsPage::Ui {
     QDoubleSpinBox* aprsFreq;
     QDoubleSpinBox* aprsOffset;
     GainEdit* aprsGain;
-    QSpinBox* aprsPpm;
     DongleCombo* aprsDongle;
     // ADS-B
     GainEdit* adsbGain;
-    QSpinBox* adsbPpm;
     DongleCombo* adsbDongle;
     // Meshtastic
     QComboBox* meshPreset;
     QDoubleSpinBox* meshFreq;
     GainEdit* meshGain;
-    QSpinBox* meshPpm;
     DongleCombo* meshDongle;
     QCheckBox* meshPublic;
     QTableWidget* meshChannels;
@@ -354,7 +343,6 @@ struct SettingsPage::Ui {
     QComboBox* mcSf;
     QComboBox* mcBw;
     GainEdit* mcGain;
-    QSpinBox* mcPpm;
     DongleCombo* mcDongle;
     // location & general
     QLineEdit* home;
@@ -533,8 +521,6 @@ SettingsPage::SettingsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
         form->addRow(tr("Tuning offset"), u.aprsOffset);
         u.aprsGain = new GainEdit(card);
         form->addRow(tr("Gain"), u.aprsGain);
-        u.aprsPpm = ppmBox(card);
-        form->addRow(tr("Frequency correction"), u.aprsPpm);
         u.aprsDongle = new DongleCombo(card);
         form->addRow(tr("Dongle"), u.aprsDongle);
     }
@@ -542,8 +528,6 @@ SettingsPage::SettingsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
         auto [card, form] = makeCard(tr("ADS-B"), tr("1090 MHz aircraft"));
         u.adsbGain = new GainEdit(card);
         form->addRow(tr("Gain"), u.adsbGain);
-        u.adsbPpm = ppmBox(card);
-        form->addRow(tr("Frequency correction"), u.adsbPpm);
         u.adsbDongle = new DongleCombo(card);
         form->addRow(tr("Dongle"), u.adsbDongle);
     }
@@ -570,8 +554,6 @@ SettingsPage::SettingsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
         });
         u.meshGain = new GainEdit(card);
         form->addRow(tr("Gain"), u.meshGain);
-        u.meshPpm = ppmBox(card);
-        form->addRow(tr("Frequency correction"), u.meshPpm);
         u.meshDongle = new DongleCombo(card);
         form->addRow(tr("Dongle"), u.meshDongle);
         u.meshPublic = new QCheckBox(tr("Decrypt the public default channel"), card);
@@ -635,8 +617,6 @@ SettingsPage::SettingsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
         form->addRow(tr("Bandwidth"), u.mcBw);
         u.mcGain = new GainEdit(card);
         form->addRow(tr("Gain"), u.mcGain);
-        u.mcPpm = ppmBox(card);
-        form->addRow(tr("Frequency correction"), u.mcPpm);
         u.mcDongle = new DongleCombo(card);
         form->addRow(tr("Dongle"), u.mcDongle);
         form->addRow(QString(), note(tr("Nodes announce themselves with adverts, sent in the clear; repeaters and "
@@ -978,16 +958,13 @@ void SettingsPage::load()
     u.aprsFreq->setValue(s.aprsFreqHz / 1e6);
     u.aprsOffset->setValue(s.aprsOffsetHz / 1e3);
     u.aprsGain->setTenths(s.aprsGainTenths);
-    u.aprsPpm->setValue(s.aprsPpm);
     u.aprsDongle->setId(s.aprsDeviceId);
     u.adsbGain->setTenths(s.adsbGainTenths);
-    u.adsbPpm->setValue(s.adsbPpm);
     u.adsbDongle->setId(s.adsbDeviceId);
 
     u.meshPreset->setCurrentIndex(std::max(0, u.meshPreset->findData(s.meshPreset)));
     u.meshFreq->setValue(s.meshFreqHz / 1e6);
     u.meshGain->setTenths(s.meshGainTenths);
-    u.meshPpm->setValue(s.meshPpm);
     u.meshDongle->setId(s.meshDeviceId);
     u.meshPublic->setChecked(s.meshDecodePublic);
     {
@@ -1009,7 +986,6 @@ void SettingsPage::load()
     u.mcSf->setCurrentIndex(std::max(0, u.mcSf->findData(s.meshcoreSf)));
     u.mcBw->setCurrentIndex(std::max(0, u.mcBw->findData(s.meshcoreBwHz / 1e3)));
     u.mcGain->setTenths(mc.gainTenths);
-    u.mcPpm->setValue(mc.ppm);
     u.mcDongle->setId(mc.deviceId);
     syncMeshcorePreset();
 
@@ -1075,10 +1051,8 @@ bool SettingsPage::apply()
     s.aprsFreqHz = std::round(u.aprsFreq->value() * 1e6);
     s.aprsOffsetHz = std::round(u.aprsOffset->value() * 1e3);
     s.aprsGainTenths = u.aprsGain->tenths();
-    s.aprsPpm = u.aprsPpm->value();
     s.aprsDeviceId = u.aprsDongle->id();
     s.adsbGainTenths = u.adsbGain->tenths();
-    s.adsbPpm = u.adsbPpm->value();
     s.adsbDeviceId = u.adsbDongle->id();
 
     if (const auto p = lora::meshPreset(u.meshPreset->currentData().toString()))
@@ -1087,7 +1061,6 @@ bool SettingsPage::apply()
         fail(tr("Unknown Meshtastic preset."), u.meshPreset);
     s.meshFreqHz = std::round(u.meshFreq->value() * 1e6);
     s.meshGainTenths = u.meshGain->tenths();
-    s.meshPpm = u.meshPpm->value();
     s.meshDeviceId = u.meshDongle->id();
     s.meshDecodePublic = u.meshPublic->isChecked();
     s.meshChannels.clear();
@@ -1114,7 +1087,6 @@ bool SettingsPage::apply()
         else
             fail(tr("MeshCore: %1").arg(ferr), u.mcFreq);
         r.gainTenths = u.mcGain->tenths();
-        r.ppm = u.mcPpm->value();
         r.deviceId = u.mcDongle->id();
         r.icon = u.meshcoreIcon->get();
         s.meshcoreSf = u.mcSf->currentData().toInt();

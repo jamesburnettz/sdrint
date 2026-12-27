@@ -175,7 +175,20 @@ void MonitorController::putOnAir(const QString& source)
     e.wanted = true;
     e.lostDevice = false;
     m_onAir[e.assigned] = source;
-    m_arb->start(e.collector->name(), e.assigned, e.collector->tuneConfig(), e.sink);
+    device::TuneConfig cfg = e.collector->tuneConfig();
+    cfg.ppm = devicePpm(e.assigned);
+    m_arb->start(e.collector->name(), e.assigned, cfg, e.sink);
+}
+
+void MonitorController::setDevicePpm(const QHash<QString, int>& ppm)
+{
+    if (ppm == m_ppm)
+        return;
+    const QHash<QString, int> old = m_ppm;
+    m_ppm = ppm;
+    for (auto it = m_onAir.cbegin(); it != m_onAir.cend(); ++it)
+        if (old.value(it.key(), 0) != ppm.value(it.key(), 0))
+            restart(it.value());
 }
 
 void MonitorController::updateRotation(const QString& deviceId)
