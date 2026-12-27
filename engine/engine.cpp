@@ -155,7 +155,6 @@ void Engine::applySettings()
     mesh->setChannels(lora::meshChannelList(settings.meshDecodePublic, settings.meshChannels));
     lora->setFrequencies({settings.loraCenterHz});
     lora->setGain(settings.loraGainTenths);
-    lora->setPpm(settings.loraPpm);
     lora->setChannels(lora::meshChannelList(settings.meshDecodePublic, settings.meshChannels));
     controller->setPreferredDevice(QStringLiteral("lora"), settings.loraDeviceId);
     meshcore->setModem(settings.meshcoreSf, settings.meshcoreBwHz);
@@ -201,6 +200,7 @@ void Engine::adoptReceiverPpm()
     adopt(settings.aprsPpm, settings.aprsDeviceId);
     adopt(settings.adsbPpm, settings.adsbDeviceId);
     adopt(settings.meshPpm, settings.meshDeviceId);
+    adopt(settings.loraPpm, settings.loraDeviceId);
     for (const QString& src : AppSettings::radioSources())
         adopt(settings.radio(src).ppm, settings.radio(src).deviceId);
     if (moved)
