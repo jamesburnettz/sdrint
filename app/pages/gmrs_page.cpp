@@ -244,6 +244,8 @@ GmrsPage::GmrsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
     m_squelch->setValue(s.gmrsSquelchDb);
     m_sound->setChecked(s.gmrsSound);
     fillWatch();
+    styleToggles();
+    connect(ThemeManager::instance(), &ThemeManager::changed, this, &GmrsPage::styleToggles);
     connect(m_watch, &QComboBox::activated, this, [this](int) { setWatch(m_watch->currentData().toInt()); });
     connect(m_frs, &QPushButton::toggled, this, [this](bool on) {
         AppSettings& st = m_ctx->settings();
@@ -285,6 +287,21 @@ GmrsPage::GmrsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
     m_eventsRequest = e->db->requestEvents(f);
     showOptions();
     refresh();
+}
+
+void GmrsPage::styleToggles()
+{
+    const ThemeColors& t = theme();
+    const QColor on = t.source(kGmrs);
+    const QString sheet = QStringLiteral("QPushButton { padding: 3px 12px; border: 1px solid %1; border-radius: 5px; color: %2; background: transparent; }"
+                                         "QPushButton:hover { background: %3; }"
+                                         "QPushButton:checked { color: %4; background: %5; border-color: %5; font-weight: 600; }")
+                              .arg(t.border.name(), t.muted.name(), t.panel2.name(), t.dark ? QStringLiteral("#0b121c") : QStringLiteral("#ffffff"), on.name());
+    for (QPushButton* b : {m_frs, m_data}) {
+        setStyleSheetIfChanged(b, sheet);
+        const QString what = b == m_frs ? tr("FRS") : tr("Data");
+        b->setText(b->isChecked() ? tr("✓ %1 on").arg(what) : tr("%1 off").arg(what));
+    }
 }
 
 void GmrsPage::fillWatch()
@@ -331,6 +348,7 @@ void GmrsPage::saveOptions()
     s.gmrsSound = m_sound->isChecked();
     m_inv->setEnabled(m_dcs->isChecked());
     m_sens->setEnabled(m_ctcss->isChecked());
+    styleToggles();
     m_ctx->settingsChanged();
 }
 
@@ -348,6 +366,7 @@ void GmrsPage::showOptions()
     m_sens->setEnabled(s.gmrsCtcss);
     m_squelch->setValue(s.gmrsSquelchDb);
     m_sound->setChecked(s.gmrsSound);
+    styleToggles();
     const int at = m_watch->findData(s.gmrsWatch);
     if (at >= 0 && at != m_watch->currentIndex()) {
         const QSignalBlocker b(m_watch);

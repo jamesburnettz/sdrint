@@ -37,6 +37,7 @@ private:
     void fillWatch();
     void setWatch(int watch);
     void saveOptions();
+    void styleToggles();   // FRS and Data: plainly on or off
     void refresh();
     void showOptions();
     void onEvent(const Event& e);
