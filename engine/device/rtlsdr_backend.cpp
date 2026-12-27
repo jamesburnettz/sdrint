@@ -124,11 +124,10 @@ public:
         int r = rtlsdr_set_sample_rate(m_dev, c.sampleRate);
         if (r < 0)
             return fail("Setting the sample rate", r);
-        if (c.ppm != 0) {
-            r = rtlsdr_set_freq_correction(m_dev, c.ppm);
-            if (r < 0 && r != -2)   // -2: unchanged
-                return fail("Setting the PPM correction", r);
-        }
+        // also 0: a dongle kept open from before may still have another
+        r = rtlsdr_set_freq_correction(m_dev, c.ppm);
+        if (r < 0 && r != -2)   // -2: unchanged
+            return fail("Setting the PPM correction", r);
         r = rtlsdr_set_center_freq(m_dev, c.centerHz);
         if (r < 0)
             return fail("Tuning", r);

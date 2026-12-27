@@ -28,6 +28,7 @@
 #include <QThread>
 #include <QTimer>
 #include <atomic>
+#include <deque>
 #include <memory>
 
 namespace sdrint::decode {
@@ -115,6 +116,24 @@ bool isTrunkable(const QString& protocol);   // systems whose control channels c
 // messages are sent on other channels too, now and then.
 int channelMark(const QString& line);
 
+// How P25 frames arrive: Phase 1 frames, and those whose frame header (the
+// DUID) did not decode ("duid:EE"); Phase 2 bursts, and those that failed
+// their error check ("ERR"). Phase 2 has no DUID, so no EE.
+struct P25Tally {
+    int p1Frames = 0, p1Ee = 0;
+    int p2Bursts = 0, p2Bad = 0;
+    bool any() const { return p1Frames + p2Bursts > 0; }
+    P25Tally& operator+=(const P25Tally& o)
+    {
+        p1Frames += o.p1Frames, p1Ee += o.p1Ee, p2Bursts += o.p2Bursts, p2Bad += o.p2Bad;
+        return *this;
+    }
+};
+
+// What a voice decoder's line says about P25 frames: '1' a Phase 1 frame,
+// 'E' one with an EE header, '2' a Phase 2 burst, 'B' a bad one; 0: none.
+char p25FrameKind(const QString& line);
+
 class Decoder : public QObject {
     Q_OBJECT
 public:
@@ -161,6 +180,9 @@ public:
     static constexpr qsizetype kRawLines = 20000;   // the latest are kept
     void note(const QString& text);   // a line "sdrint: ..." in it
     qint64 digitalAt() const { return m_digitalAt; }
+    // P25 frames of the decoder that hears the most of them
+    enum class Span { SinceTuned, LastMinute, All };
+    P25Tally p25Tally(Span span) const;
     int baud() const;
 
 public slots:
@@ -189,7 +211,10 @@ private:
         QStringList held;        // lines waiting for confirmation
         qint64 lockedUntil = 0;
         bool endNext = false;    // Phase 2: MAC_END_PTT, and the next line says which slot
+        P25Tally tuned, all;     // since the frequency was set; since it started
+        std::deque<std::pair<qint64, char>> recent;   // the last minute: '1' 'E' '2' 'B'
     };
+    void countP25(Tool* t, const QString& line);
     struct Entry {
         quint64 id;
         qint64 ms;

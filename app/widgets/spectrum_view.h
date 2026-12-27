@@ -40,6 +40,9 @@ public:
     double fullSpan() const { return m_last.sampleRateHz; }   // of the rows; 0: none yet
     void setBandwidth(double hz);           // shaded around the target
     void pulse();                           // a packet was decoded
+    // The middle of the signal around hz (within halfWidth), by its power over
+    // the noise in the slow average; hz when nothing stands out there.
+    double centreNear(double hz, double halfWidth) const;
 
     void push(const dsp::SpectrumRow& row);
     qint64 lastRowMs() const { return m_lastRowMs; }

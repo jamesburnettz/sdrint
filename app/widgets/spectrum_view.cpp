@@ -190,6 +190,26 @@ void SpectrumView::mousePressEvent(QMouseEvent* e)
     emit ctrlClicked(best);
 }
 
+double SpectrumView::centreNear(double hz, double halfWidth) const
+{
+    if (m_avg.empty() || m_spanHz <= 0)
+        return hz;
+    const double bin = m_spanHz / double(m_avg.size());
+    std::vector<float> sorted(m_avg);
+    std::nth_element(sorted.begin(), sorted.begin() + std::ptrdiff_t(sorted.size() / 2), sorted.end());
+    const double floorDb = sorted[sorted.size() / 2];
+    double sum = 0, weighted = 0;
+    for (size_t i = 0; i < m_avg.size(); ++i) {
+        const double f = m_centerHz + (double(i) - double(m_avg.size()) / 2) * bin;
+        if (std::fabs(f - hz) > halfWidth || m_avg[i] < floorDb + 3)
+            continue;
+        const double excess = std::pow(10.0, (m_avg[i] - floorDb) / 10) - 1;
+        sum += excess;
+        weighted += excess * f;
+    }
+    return sum > 0 ? weighted / sum : hz;
+}
+
 // The second click of a double-click: the first one has moved the view already.
 void SpectrumView::mouseDoubleClickEvent(QMouseEvent* e)
 {
