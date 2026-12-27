@@ -160,6 +160,7 @@ void AppSettings::load(QSettings& s)
     gmrsData = s.value(QStringLiteral("gmrs/data"), true).toBool();
     gmrsFrs = s.value(QStringLiteral("gmrs/frs"), false).toBool();
     gmrsSound = s.value(QStringLiteral("gmrs/sound"), false).toBool();
+    gmrsIgnored = s.value(QStringLiteral("gmrs/ignored")).toStringList();
     meshDecodePublic = s.value(QStringLiteral("mesh/decodePublic"), true).toBool();
     meshChannels.clear();
     for (const QString& stored : s.value(QStringLiteral("mesh/channels")).toStringList()) {
@@ -285,6 +286,7 @@ void AppSettings::save(QSettings& s) const
     s.setValue(QStringLiteral("gmrs/data"), gmrsData);
     s.setValue(QStringLiteral("gmrs/frs"), gmrsFrs);
     s.setValue(QStringLiteral("gmrs/sound"), gmrsSound);
+    s.setValue(QStringLiteral("gmrs/ignored"), gmrsIgnored);
     s.setValue(QStringLiteral("mesh/decodePublic"), meshDecodePublic);
     QStringList storedChannels;
     for (const QString& c : meshChannels) {

@@ -25,6 +25,7 @@ constexpr double kSplashDb = 12;                            // this much weaker 
 constexpr double kMaxHoldMs = 20000;                        // watching both sides: the longest stay on a busy one
 constexpr double kSettleMs = 20;
 constexpr int kAudioRate = 32000;
+constexpr double kLoraRate = 1.0e6;                         // a whole number of samples a chip, 125 and 250 kHz
 
 // 2nd order high-pass (Butterworth sections), for the sound: no CTCSS tones
 struct Hp {
@@ -95,6 +96,16 @@ GmrsCollector::GmrsCollector(QObject* parent) : RadioCollector(QStringLiteral("g
         c->ch = gmrsChannels()[i];
         m_chans.push_back(std::move(c));
     }
+    // with data on: rtl_433 and LoRa over the side, their events as this tab's
+    m_ism = std::make_unique<IsmCollector>();
+    m_lora = std::make_unique<LoraCollector>();
+    for (Collector* c : std::initializer_list<Collector*>{m_ism.get(), m_lora.get()})
+        connect(c, &Collector::eventDecoded, [this](Event e) {   // on the device thread, directly
+            e.payload.insert(QStringLiteral("receiver"), QStringLiteral("gmrs"));
+            e.payload.insert(QStringLiteral("via"), QStringLiteral("GMRS tab"));
+            noteDetected();
+            emitEvent(e);
+        });
     m_rtThread = std::thread([this] { retuneLoop(); });
 }
 
@@ -134,7 +145,7 @@ double GmrsCollector::centerHz() const
 bool GmrsCollector::watchedBy(const Options& o, int i)
 {
     const GmrsChannel& c = gmrsChannels()[i];
-    if (c.frs && !o.frs)
+    if ((c.frs && !o.frs) || o.ignored.contains(i))
         return false;
     if (o.watch >= 0)
         return o.watch == i;
@@ -239,20 +250,19 @@ void GmrsCollector::configureChain(double rate, double center)
         ch.open = false;
         ch.preroll.clear();
         ch.disc.configure(kChanRate, kDevScale);
-        ch.rs22.configure(kChanRate, 22050, 8000);
+        ch.rs48.configure(kChanRate, 48000, 9000);
         decode::ToneSquelch::Options to;
         to.ctcss = m_opt.ctcss, to.dcs = m_opt.dcs, to.inverted = m_opt.inverted, to.minShare = m_opt.minShare;
         ch.tones.configure(kChanRate, to);
-        auto rep = [this, &ch](const QString& p, const QString& t) { onReport(ch, p, t); };
-        ch.dtmf.configure(22050, rep);
-        ch.mdc.configure(22050, rep);
-        ch.fms.configure(22050, rep);
-        ch.p9600.configure(kChanRate, [this, &ch](const QByteArray& raw) { onFrame(ch, raw); });
-        aprs::AprsChainConfig pc;
-        pc.audioOnlyRate = 22050;
-        ch.afsk.configure(pc);
-        ch.afsk.setFrameCallback([this, &ch](const aprs::Ax25Frame&, const QByteArray& raw, int) { onFrame(ch, raw); });
+        if (!ch.dsp) {
+            ch.dsp = std::make_unique<decode::Dsp>();
+            QObject::connect(ch.dsp.get(), &decode::Dsp::report, [this, &ch](double, const QString& p, const QString& t) { onReport(ch, p, t); });
+            QObject::connect(ch.dsp.get(), &decode::Dsp::packet, [this, &ch](double, const QByteArray& raw) { onFrame(ch, raw); });
+        }
     }
+    m_wideOn = false;
+    if (m_opt.data)
+        startWide();
     reconfigure();
     publish();
 }
@@ -286,6 +296,9 @@ void GmrsCollector::processBlock(const dsp::cf* x, size_t n)
             }
             if (!m_opt.sound)
                 m_playing = -1;
+            if (m_opt.data && !m_wideOn)
+                startWide();
+            m_wideOn = m_wideOn && m_opt.data;
             // another side wanted
             const int want = m_side.load();
             if (m_opt.watch != was.watch && std::fabs(centerOf(want) - m_center) > 1) {
@@ -310,6 +323,9 @@ void GmrsCollector::processBlock(const dsp::cf* x, size_t n)
         reconfigure();
         m_settle = size_t(kSettleMs / msPer);
         m_sideSince = m_ms;
+        m_wideOn = false;
+        if (m_opt.data)
+            startWide();
         publish();
     }
     if (m_settle) {
@@ -320,6 +336,42 @@ void GmrsCollector::processBlock(const dsp::cf* x, size_t n)
         n -= drop;
     }
     m_ch.push(x, n, [this] { onBlock(); });
+    if (m_opt.data && m_wideOn)
+        wide(x, n);
+}
+
+// rtl_433 and LoRa over the side, from its start or a retune
+void GmrsCollector::startWide()
+{
+    const double mid = m_center + kBelowHz;
+    const qint64 now = sampleTimeMs();
+    m_ism->setFrequencies({mid});
+    m_ism->startOffline(m_rateNow, m_center, now);
+    m_lora->setFrequencies({m_center});
+    m_lora->startOffline(kLoraRate, m_center, now);
+    m_rsI.configure(m_rateNow, kLoraRate, 0.45 * kLoraRate);
+    m_rsQ.configure(m_rateNow, kLoraRate, 0.45 * kLoraRate);
+    m_wideOn = true;
+}
+
+void GmrsCollector::wide(const dsp::cf* x, size_t n)
+{
+    m_ism->processComplex(x, n);
+    m_i.resize(n);
+    m_q.resize(n);
+    for (size_t k = 0; k < n; ++k) {
+        m_i[k] = x[k].real();
+        m_q[k] = x[k].imag();
+    }
+    m_oi.clear();
+    m_oq.clear();
+    m_rsI.process(m_i.data(), n, m_oi);
+    m_rsQ.process(m_q.data(), n, m_oq);
+    const size_t m = std::min(m_oi.size(), m_oq.size());
+    m_loraIn.resize(m);
+    for (size_t k = 0; k < m; ++k)
+        m_loraIn[k] = dsp::cf(m_oi[k], m_oq[k]);
+    m_lora->processComplex(m_loraIn.data(), m);
 }
 
 void GmrsCollector::onBlock()
@@ -419,9 +471,6 @@ void GmrsCollector::begin(Chan& c)
     c.tones.reset();
     c.speech.reset();
     c.baudBuf.clear();
-    c.dtmf.configure(22050, [this, &c](const QString& p, const QString& t) { onReport(c, p, t); });
-    c.mdc.configure(22050, [this, &c](const QString& p, const QString& t) { onReport(c, p, t); });
-    c.fms.configure(22050, [this, &c](const QString& p, const QString& t) { onReport(c, p, t); });
     if (m_opt.sound && m_playing < 0)
         m_playing = c.index;
     const std::vector<dsp::cf> pre(c.preroll.begin(), c.preroll.end());
@@ -438,21 +487,18 @@ void GmrsCollector::feed(Chan& c, const dsp::cf* x, size_t n)
         c.offsetSum += c.fm[i];
     c.offsetN += n;
     c.tones.process(c.fm.data(), n);
-    decode::TapBlock tb;
-    tb.freqHz = c.ch.hz;
-    tb.open = true;
-    tb.narrow.assign(x, x + n);
-    c.speech.feed(tb, false);
+    auto tb = std::make_shared<decode::TapBlock>();
+    tb->freqHz = c.ch.hz;
+    tb->open = true;
+    tb->narrow.assign(x, x + n);
+    c.speech.feed(*tb, false);
     if (m_opt.data) {
-        c.p9600.process(c.fm.data(), n);
-        c.a22.clear();
-        c.rs22.process(c.fm.data(), n, c.a22);
-        c.dtmf.process(c.a22.data(), c.a22.size());
-        c.mdc.process(c.a22.data(), c.a22.size());
-        c.fms.process(c.a22.data(), c.a22.size());
-        c.afsk.processAudio(c.a22.data(), c.a22.size());
-        if (c.baudBuf.size() < 22050)
-            c.baudBuf.insert(c.baudBuf.end(), c.a22.begin(), c.a22.begin() + long(std::min(c.a22.size(), 22050 - c.baudBuf.size())));
+        c.dsp->process(tb);   // every data format of a Tuner signal
+        if (c.baudBuf.size() < 48000) {
+            c.a48.clear();
+            c.rs48.process(c.fm.data(), n, c.a48);
+            c.baudBuf.insert(c.baudBuf.end(), c.a48.begin(), c.a48.begin() + long(std::min(c.a48.size(), 48000 - c.baudBuf.size())));
+        }
     }
     if (m_opt.sound && m_playing == c.index)
         sound(c, c.fm.data(), n);
@@ -509,9 +555,15 @@ void GmrsCollector::finish(Chan& c)
     const double ms = std::max(0.0, m_ms - c.openedAt - kHangMs) + kPrerollSec * 1000;
     const decode::ToneSquelch::Result tone = c.tones.result();
     const radio::SpeechMeter::Result sp = c.speech.result();
-    if (m_opt.data && c.data.isEmpty() && c.baudBuf.size() >= 22050 * 3 / 10 && !(sp.known && sp.speech)) {
-        const int baud = decode::estimateBaud(c.baudBuf, 22050);
-        if (baud > 0)
+    if (m_opt.data && c.data.isEmpty() && c.baudBuf.size() >= 48000 * 3 / 10 && !(sp.known && sp.speech)) {
+        const int baud = decode::estimateBaud(c.baudBuf, 48000);
+        // digital voice: a steady symbol rate for longer than a data burst
+        const bool voice = ms >= 1000 && (std::abs(baud - 4800) <= 100 || std::abs(baud - 2400) <= 50);
+        if (voice)
+            c.data << QStringLiteral("Digital voice? %1 baud (%2): tune it on the Tuner tab to decode it")
+                          .arg(baud)
+                          .arg(std::abs(baud - 4800) <= 100 ? QStringLiteral("P25, DMR or NXDN") : QStringLiteral("dPMR or NXDN"));
+        else if (baud > 0)
             c.data << QStringLiteral("Data: a burst at about %1 baud").arg(baud);
     }
     noteDetected();

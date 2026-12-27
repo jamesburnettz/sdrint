@@ -47,6 +47,7 @@ struct AppSettings {
     bool gmrsCtcss = true, gmrsDcs = true, gmrsDcsInverted = true;
     int gmrsSensitivity = 1;   // 0: strict, 1: normal, 2: weak signals
     bool gmrsData = true, gmrsFrs = false, gmrsSound = false;
+    QStringList gmrsIgnored;   // channels left out ("GMRS 15 in", "FRS 3")
     std::optional<double> homeLat;
     std::optional<double> homeLon;
 

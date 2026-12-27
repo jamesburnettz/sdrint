@@ -134,6 +134,9 @@ GmrsCollector::Options gmrsOptions(const AppSettings& s)
     o.data = s.gmrsData;
     o.frs = s.gmrsFrs;
     o.sound = s.gmrsSound;
+    for (int i = 0; i < gmrsChannels().size(); ++i)
+        if (s.gmrsIgnored.contains(gmrsChannels()[i].name))
+            o.ignored << i;
     return o;
 }
 
@@ -179,6 +182,7 @@ void Engine::applySettings()
     controller->setPreferredDevice(QStringLiteral("lora"), settings.loraDeviceId);
     gmrs->setOptions(gmrsOptions(settings));
     gmrs->setGain(settings.gmrsGainTenths);
+    gmrs->setLoraChannels(lora::meshChannelList(settings.meshDecodePublic, settings.meshChannels));
     controller->setPreferredDevice(QStringLiteral("gmrs"), settings.gmrsDeviceId);
     meshcore->setModem(settings.meshcoreSf, settings.meshcoreBwHz);
     for (RadioCollector* c : std::initializer_list<RadioCollector*>{meshcore.get(), ism.get(), uat.get(), vdl2.get()}) {

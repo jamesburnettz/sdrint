@@ -12,15 +12,22 @@
 // sixteen, it changes sides every few seconds, and stays while a channel on
 // the side is busy.
 // Each transmission is measured: how long, how strong, how far off frequency,
-// its CTCSS tone or DCS code (decode/tone_squelch.h), voice or not, and, if
-// wanted, any data sent (DTMF, MDC-1200, FMS, AX.25 packets at 1200 and 9600
-// baud, or an unknown burst by its symbol rate). Each is stored as an event.
+// its CTCSS tone or DCS code (decode/tone_squelch.h), voice or not. Each is
+// stored as an event. With data on, also:
+//  - in each transmission, every data format a Tuner signal looks for
+//    (decode::Dsp): DTMF, MDC-1200, FMS, POCSAG, FLEX, EAS, M17 packets,
+//    AX.25 at 1200 and 9600 baud; what none of them reads is told by its
+//    symbol rate, and digital voice (P25, DMR, NXDN, dPMR) by its rate and
+//    its even level;
+//  - over the whole side at once, all the time: the sensors and remotes of
+//    rtl_433 (as the 433 MHz receiver) and LoRa at any setting (as the LoRa
+//    tab: Meshtastic, MeshCore, LoRaWAN, others), taken in at 1 MS/s.
 #pragma once
 
-#include "aprs/aprs_chain.h"
+#include "collectors/lora_collector.h"
 #include "collectors/radio_collector.h"
-#include "decode/data_decoders.h"
-#include "decode/native_decoders.h"
+#include "collectors/radio_collectors.h"
+#include "decode/decoder.h"
 #include "decode/tone_squelch.h"
 #include "dsp/channelizer.h"
 #include "radio/speech.h"
@@ -79,6 +86,7 @@ public:
         double minShare = 0.6;
         bool data = true;
         bool frs = false;          // FRS 1-14 as well
+        QList<int> ignored;        // channels (indices) left out
         bool sound = false;
         double dwellSec = 3;       // on a side, when watching all
     };
@@ -94,8 +102,12 @@ public:
     bool onInputs() const { return m_side.load() == 1; }
     static double centerOf(int side);   // 0: 462 MHz, 1: 467 MHz
     bool watches(int index) const;      // with these options (any thread)
+    static bool watchedBy(const Options& o, int index);
 
     void attachRetuner(std::function<bool(uint32_t)> fn) override;
+    void setSynchronous(bool on) { m_lora->setSynchronous(on); }   // tests: LoRa searched in order
+    // Meshtastic keys for the LoRa looked for with data on (thread-safe)
+    void setLoraChannels(const QList<lora::MeshChannelKey>& keys) { m_lora->setChannels(keys); }
 
 signals:
     // 16-bit mono at 32 kHz, the channel heard (with Options::sound); device thread
@@ -116,16 +128,13 @@ private:
         std::vector<dsp::cf> iq;
         std::deque<dsp::cf> preroll;        // the last 150 ms, for what came before the squelch opened
         dsp::FmDiscriminator disc;
-        std::vector<float> fm, a22;
-        decode::Resampler rs22;
+        std::vector<float> fm;
         decode::ToneSquelch tones;
         radio::SpeechMeter speech;
-        decode::Dtmf dtmf;
-        decode::Mdc1200 mdc;
-        decode::Fms fms;
-        decode::Packet9600 p9600;
-        aprs::AprsChain afsk;
-        std::vector<float> baudBuf;         // the first second, at 22050
+        std::unique_ptr<decode::Dsp> dsp;   // the data formats
+        decode::Resampler rs48;
+        std::vector<float> a48;
+        std::vector<float> baudBuf;         // the first second, at 48 kHz
         double power = 0;                   // the channel's bins, summed between decisions
         bool open = false;
         double closeAt = 0;                 // the squelch hangs on until then (ms)
@@ -149,10 +158,11 @@ private:
     void onReport(Chan& c, const QString& proto, const QString& text);
     void onFrame(Chan& c, const QByteArray& ax25);
     bool watched(int index) const;
-    static bool watchedBy(const Options& o, int index);
     void switchSide();
     void publish();
     void retuneLoop();
+    void startWide();                        // rtl_433 and LoRa, over the side
+    void wide(const dsp::cf* x, size_t n);
 
     // device thread
     Options m_opt;
@@ -170,6 +180,14 @@ private:
     std::vector<int16_t> m_pcm;
     int m_audioPhase = 0;
     float m_hpPrev = 0, m_hpOut = 0;
+
+    // with data on, over the whole side
+    std::unique_ptr<IsmCollector> m_ism;
+    std::unique_ptr<LoraCollector> m_lora;
+    decode::Resampler m_rsI, m_rsQ;          // to 1 MS/s, a whole number of samples a LoRa chip
+    std::vector<float> m_i, m_q, m_oi, m_oq;
+    std::vector<dsp::cf> m_loraIn;
+    bool m_wideOn = false;
 
     mutable QMutex m_optMutex;
     Options m_reqOpt;

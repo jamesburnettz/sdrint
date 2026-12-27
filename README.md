@@ -22,10 +22,14 @@ are, and decodes them:
   channel is busy), one side at once, or a single channel. The FRS button adds
   FRS 1-14, the interstitial channels included. Each transmission gets its
   CTCSS tone or DCS code (with the inverted code that is the same on air),
-  length, strength and frequency error, and whether somebody talked; with Data
-  on, also DTMF, MDC-1200, FMS, AX.25 packets at 1200 and 9600 baud (positions
-  go on the map) and other data bursts by their symbol rate. Tones heard lists
-  who uses which tone on which channel; Sound plays the busy channel.
+  length, strength and frequency error, and whether somebody talked. With Data
+  on, also every data format a Tuner signal looks for (DTMF, MDC-1200, FMS,
+  POCSAG, FLEX, EAS, M17, AX.25 at 1200 and 9600 baud; positions go on the
+  map), digital voice and other bursts by their symbol rate, and over the whole
+  band at once rtl_433's sensors and remotes and LoRa at any setting. Every
+  channel is marked on the spectrum, lit while busy; the Channels list lets you
+  untick one to ignore it; Tones heard lists who uses which tone on which
+  channel; Sound plays the busy channel.
 - **LoRa in a sweep**: with *Look for LoRa* ticked, every sweep step in the 433,
   868 and 902–928 MHz bands is searched for LoRa chirps at any spreading factor
   (7–12) and bandwidth (62.5–500 kHz), also below the noise floor (down to about

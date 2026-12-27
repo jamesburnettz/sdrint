@@ -5,7 +5,11 @@
 // the channels watched, FRS on or off, data in a transmission, a strong
 // neighbour's splash not taken for a transmission.
 #include "collectors/gmrs_collector.h"
+#include "aprs/ax25.h"
 #include "decode/tone_squelch.h"
+#include "lora/lora_codec.h"
+#include "sim/lora_synth.h"
+#include "sim/signal_synth.h"
 
 #include <QtTest>
 #include <random>
@@ -55,6 +59,8 @@ struct Tx {
     int dcs = -1;
     bool dtmf = false;
     double amp = 0.1;       // the noise is 0.01 a sample
+    int fsk4 = 0;           // digital voice: four levels at this many symbols a second
+    QByteArray ax25;        // a packet, 1200 baud AFSK
 };
 
 std::vector<cf> air(const QList<Tx>& txs, double centerHz, double seconds)
@@ -68,12 +74,26 @@ std::vector<cf> air(const QList<Tx>& txs, double centerHz, double seconds)
     static const double rows[] = {697, 770, 852, 941}, cols[] = {1209, 1336, 1477};
     for (const Tx& t : txs) {
         const uint32_t w = t.dcs >= 0 ? dcsWord(t.dcs) : 0;
+        const std::vector<float> afsk = t.ax25.isEmpty() ? std::vector<float>() : sim::aprsFrameAudio(t.ax25, fs, 1.0);
+        std::mt19937 sym(3);
         double ph = 0;
         const size_t a = size_t(t.at * fs), b = std::min(x.size(), size_t((t.at + t.len) * fs));
         for (size_t i = a; i < b; ++i) {
             const double u = double(i - a) / fs, s = double(i) / fs;
             double audio = 0;
-            if (t.dtmf) {
+            if (t.fsk4) {
+                static int level = 0;
+                static long at = -1;
+                const long k = long(u * t.fsk4);
+                if (k != at) {
+                    at = k;
+                    level = int(sym() % 4) * 2 - 3;
+                }
+                audio = 600.0 * level;
+            } else if (!afsk.empty()) {
+                const size_t k = i - a;
+                audio = k < afsk.size() ? 3000 * afsk[k] : 0;
+            } else if (t.dtmf) {
                 const int k = int(u / 0.14);
                 if (k < 4 && std::fmod(u, 0.14) < 0.08) {
                     const int digit = "7351"[k] - '0', r = (digit - 1) / 3, c = (digit - 1) % 3;
@@ -95,14 +115,19 @@ std::vector<cf> air(const QList<Tx>& txs, double centerHz, double seconds)
 
 struct Run {
     QList<Event> events;
-    explicit Run(const GmrsCollector::Options& o, const QList<Tx>& txs, int side = 0, double seconds = 12)
+    explicit Run(const GmrsCollector::Options& o, const QList<Tx>& txs, int side = 0, double seconds = 12,
+                 const QList<QPair<double, std::vector<cf>>>& extra = {})
     {
         GmrsCollector c;
+        c.setSynchronous(true);
         c.setOptions(o);
         QObject::connect(&c, &Collector::eventDecoded, [this](const Event& e) { events << e; });
         const double center = GmrsCollector::centerOf(side);
         c.startOffline(GmrsCollector::kRate, center, 1700000000000LL);
-        const std::vector<cf> x = air(txs, center, seconds);
+        std::vector<cf> x = air(txs, center, seconds);
+        for (const auto& [at, burst] : extra)
+            for (size_t i = 0; i < burst.size() && size_t(at * GmrsCollector::kRate) + i < x.size(); ++i)
+                x[size_t(at * GmrsCollector::kRate) + i] += burst[i];
         for (size_t at = 0; at < x.size(); at += 16384)
             c.processComplex(x.data() + at, std::min<size_t>(16384, x.size() - at));
     }
@@ -221,6 +246,15 @@ private slots:
         QCOMPARE(one.heard(), QStringList{QStringLiteral("GMRS 19 · CTCSS 141.3 Hz")});
     }
 
+    void ignored()
+    {
+        GmrsCollector::Options o;
+        o.watch = GmrsCollector::Channels;
+        o.ignored = {gmrsChannelAt(462.650e6)};
+        const Run r(o, {{462.650e6, 1.0, 2.0, 141.3}, {462.600e6, 1.0, 2.0, 0, 023}}, 0, 5);
+        QCOMPARE(r.heard(), QStringList{QStringLiteral("GMRS 17 · DCS 023N (047I)")});
+    }
+
     void inputs()
     {
         GmrsCollector::Options o;
@@ -264,6 +298,58 @@ private slots:
         QCOMPARE(r.events.size(), 2);
         for (const Event& e : r.events)
             QVERIFY2(e.summary.contains(e.name.startsWith(QLatin1String("GMRS 19")) ? QLatin1String("tone not caught") : QLatin1String("no tone")), qPrintable(e.summary));
+    }
+
+    void moreData()
+    {
+        GmrsCollector::Options o;
+        o.watch = GmrsCollector::Channels;
+        const QByteArray frame = aprs::buildAx25Ui(QStringLiteral("KD4ABC-7"), QStringLiteral("APRS"), {}, QByteArray("!3854.00N/07702.00W>on GMRS"));
+        Tx dv{462.575e6, 1.0, 3.0};
+        dv.fsk4 = 4800;
+        Tx pk{462.675e6, 5.0, 1.6};
+        pk.ax25 = frame;
+        const Run r(o, {dv, pk}, 0, 8);
+        bool voice = false, packet = false, position = false;
+        for (const Event& e : r.events) {
+            voice |= e.name == QLatin1String("GMRS 16") && e.summary.contains(QLatin1String("Digital voice? 48"));
+            packet |= e.name.startsWith(QLatin1String("GMRS 20")) && e.summary.contains(QLatin1String("KD4ABC-7"));
+            position |= e.source == kSourceAprs && e.hasPosition() && receiverOf(e) == QLatin1String("gmrs");
+        }
+        QStringList all;
+        for (const Event& e : r.events)
+            all << e.name + QStringLiteral(": ") + e.summary;
+        QVERIFY2(voice && packet && position, qPrintable(all.join(u'\n')));
+    }
+
+    void lora()
+    {
+        // a LoRa packet at 462.600 MHz, found and read with data on
+        lora::LoraParams lp;
+        lp.sf = 7;
+        lp.cr = 1;
+        lp.crc = true;
+        sim::LoraSynthParams sp;
+        sp.sf = 7;
+        sp.bandwidth = 125e3;
+        sp.sampleRate = GmrsCollector::kRate;
+        sp.preamble = 16;
+        sp.syncWord = 0x56;
+        sp.carrierHz = 462.600e6;
+        sp.extraOffsetHz = 462.600e6 - GmrsCollector::centerOf(0);
+        sp.amplitude = 0.05f;
+        const std::vector<cf> burst = sim::loraFrameIq(lora::encodeFrame(QByteArray("HELLO FROM GMRS"), lp), sp);
+        GmrsCollector::Options o;
+        o.watch = GmrsCollector::Channels;
+        const Run r(o, {}, 0, 4, {{1.0, burst}});
+        bool found = false;
+        for (const Event& e : r.events)
+            found |= e.summary.contains(QLatin1String("HELLO FROM GMRS")) && receiverOf(e) == QLatin1String("gmrs");
+        QVERIFY2(found, qPrintable(r.heard().join(u'\n')));
+        o.data = false;
+        const Run off(o, {}, 0, 4, {{1.0, burst}});
+        for (const Event& e : off.events)
+            QVERIFY(!e.summary.contains(QLatin1String("HELLO")));
     }
 
     void quiet()

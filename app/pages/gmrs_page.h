@@ -38,6 +38,7 @@ private:
     void setWatch(int watch);
     void saveOptions();
     void styleToggles();   // FRS and Data: plainly on or off
+    void fillChannels();   // the channels in what is watched
     void refresh();
     void showOptions();
     void onEvent(const Event& e);
@@ -53,7 +54,8 @@ private:
     DonglePicker* m_dongle;
     Meter* m_meter;
     SpectrumView* m_spec;
-    QTableWidget* m_tones;
+    QTableWidget *m_chans, *m_tones;
+    QString m_chanSet;     // what fillChannels() listed
     EventTableModel* m_heard;
     int m_eventsRequest = 0;
     int m_shownSide = -1;
