@@ -202,6 +202,7 @@ public:
 
 signals:
     void changed();
+    void configChanged();   // setConfig(): the dongles' corrections, gain, ...
     void audio(const QByteArray& pcm);                    // of the signal in front, 32 kHz
     void signalAudio(quint64 id, const QByteArray& pcm);  // of every one (recording)
     void chunk(const sdrint::radio::SweepChunk& c);

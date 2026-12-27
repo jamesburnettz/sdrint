@@ -40,6 +40,9 @@ public:
     void start();
     void shutdown();
     void applySettings();
+    // The frequency correction used to be set per receiver: a value there goes
+    // to the dongle that receiver uses, unless that dongle has its own (once).
+    void adoptReceiverPpm();
     void saveSettings();
 
     // monitored (target) frequency of a source in Hz

@@ -180,6 +180,7 @@ void RadioManager::setConfig(const Config& c)
         for (const auto& rx : std::as_const(m_rx))
             rx->running = false;   // opened again with the new settings
     replanSoon();
+    emit configChanged();
     emit changed();
 }
 

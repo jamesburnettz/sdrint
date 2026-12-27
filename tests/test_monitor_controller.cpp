@@ -20,7 +20,13 @@ public:
     double sampleRate() const override { return 240000; }
     void setSpectrumOptions(int, int) override {}
     void onSamples(const uint8_t*, size_t n) override { bytes += n; }
+    void onStreamStart(const TuneConfig& c) override
+    {
+        ppm.store(c.ppm);
+        ++starts;
+    }
     std::atomic<quint64> bytes{0};
+    std::atomic<int> ppm{-999}, starts{0};
 
 private:
     QString m_name, m_src;
@@ -51,6 +57,25 @@ struct Rig {
 class TestMonitorController : public QObject {
     Q_OBJECT
 private slots:
+    // One correction per dongle, for every receiver; a change restarts the one on it.
+    void dongleCorrection()
+    {
+        Rig r(1);
+        r.ctl.setDevicePpm({{QStringLiteral("fake:0"), 7}});
+        r.ctl.monitor(QStringLiteral("aprs"));
+        QTRY_COMPARE(r.st("aprs"), OwnerState::Running);
+        QCOMPARE(r.aprs.ppm.load(), 7);
+        const int before = r.aprs.starts.load();
+        r.ctl.setDevicePpm({{QStringLiteral("fake:0"), -3}});
+        QTRY_VERIFY(r.aprs.starts.load() > before);
+        QTRY_COMPARE(r.aprs.ppm.load(), -3);
+        r.ctl.monitor(QStringLiteral("adsb"));
+        QTRY_COMPARE(r.st("adsb"), OwnerState::Running);
+        QCOMPARE(r.adsb.ppm.load(), -3);
+        r.ctl.setDevicePpm({});   // none: 0
+        QTRY_COMPARE(r.adsb.ppm.load(), 0);
+    }
+
     void noDongle()
     {
         Rig r(0);
