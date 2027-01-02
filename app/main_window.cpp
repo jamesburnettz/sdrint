@@ -3,14 +3,20 @@
 #include "main_window.h"
 
 #include "app_context.h"
+#include "device/dongle_label.h"
 #include "audio/audio_output.h"
 #include "core/app_paths.h"
 #include "core/export.h"
 #include "core/version.h"
 #include "helpers.h"
+#include "pages/data_page.h"
+#include "pages/gmrs_page.h"
+#include "pages/lora_page.h"
+#include "pages/tuner_page.h"
+#include "widgets/contact_dialog.h"
 #include "pages/hits_page.h"
-#include "pages/live_page.h"
 #include "pages/map_page.h"
+#include "pages/scanlist_page.h"
 #include "pages/service_tab.h"
 #include "pages/settings_page.h"
 #include "pages/signal_tab.h"
@@ -101,19 +107,44 @@ MainWindow::MainWindow(AppContext* ctx, QWidget* parent) : QMainWindow(parent), 
     auto* hits = new HitsPage(ctx, this);
     connect(hits, &HitsPage::openSignal, this, &MainWindow::openSignal);
     connect(hits, &HitsPage::openService, this, &MainWindow::openService);
-    connect(hits, &HitsPage::openRadioSettings, this, &MainWindow::openRadioSettings);
     addFixed(QStringLiteral("sweep"), tr("Sweep"), hits);
-    auto* live = new LivePage(ctx, this);
+    m_tuner = new TunerPage(ctx, this);
+    connect(m_tuner, &TunerPage::openSignal, this, &MainWindow::openSignal);
+    connect(m_tuner, &TunerPage::openCodecs, this, [this] {
+        openSettings();
+        static_cast<SettingsPage*>(m_settings)->showCodecs();
+    });
+    addFixed(QStringLiteral("tuner"), tr("Tuner"), m_tuner);
+    auto* data = new DataPage(ctx, this);
+    connect(data, &DataPage::openService, this, &MainWindow::openService);
+    connect(data, &DataPage::eventActivated, this, &MainWindow::showEventDetail);
+    connect(data, &DataPage::showOnMap, this, &MainWindow::showOnMap);
+    addFixed(QStringLiteral("data"), tr("Data"), data);
+    auto* lora = new LoraPage(ctx, this);
+    connect(lora, &LoraPage::eventActivated, this, &MainWindow::showEventDetail);
+    connect(lora, &LoraPage::showOnMap, this, &MainWindow::showOnMap);
+    addFixed(QStringLiteral("lora"), tr("LoRa"), lora);
+    auto* gmrs = new GmrsPage(ctx, this);
+    connect(gmrs, &GmrsPage::eventActivated, this, &MainWindow::showEventDetail);
+    addFixed(QStringLiteral("gmrs"), tr("GMRS"), gmrs);
+    auto* scan = new ScanlistPage(ctx, this);
+    connect(scan, &ScanlistPage::openSignal, this, &MainWindow::openSignal);
+    addFixed(QStringLiteral("scanlist"), tr("Scanlist"), scan);
     auto* stations = new StationsPage(ctx, this);
     connect(stations, &StationsPage::showOnMap, this, &MainWindow::showOnMap);
-    connect(stations, &StationsPage::showPackets, this, [this, live](const QString& id) {
-        live->setSearchText(id);
-        openPage(QStringLiteral("log"));
+    connect(stations, &StationsPage::eventActivated, this, &MainWindow::showEventDetail);
+    connect(stations, &StationsPage::showDetails, this, [this](const EntityState& e) {
+        if (!m_contact) {   // one window for all of them
+            m_contact = new ContactDialog(m_ctx, this);
+            connect(m_contact, &ContactDialog::showOnMap, this, &MainWindow::showOnMap);
+        }
+        m_contact->showContact(e);
+    });
+    connect(stations, &StationsPage::showPackets, this, [this, data](const QString& source, const QString& id, const QString& name) {
+        data->showStation(source, id, name);
+        openPage(QStringLiteral("data"));
     });
     addFixed(QStringLiteral("contacts"), tr("Contacts"), stations);
-    connect(live, &LivePage::eventActivated, this, &MainWindow::showEventDetail);
-    connect(live, &LivePage::showOnMap, this, &MainWindow::showOnMap);
-    addFixed(QStringLiteral("log"), tr("Log"), live);
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::closeTab);
     connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::currentChanged);
 
@@ -121,6 +152,13 @@ MainWindow::MainWindow(AppContext* ctx, QWidget* parent) : QMainWindow(parent), 
     gear->setText(QStringLiteral("⚙"));
     gear->setToolTip(tr("Settings"));
     gear->setAutoRaise(true);
+    gear->setPopupMode(QToolButton::MenuButtonPopup);   // the arrow: Settings, Dongles
+    {
+        auto* m = new QMenu(gear);
+        m->addAction(tr("&Settings…"), this, &MainWindow::openSettings);
+        m->addAction(tr("&Dongles…"), this, &MainWindow::openRadioSettings);
+        gear->setMenu(m);
+    }
     connect(gear, &QToolButton::clicked, this, &MainWindow::openSettings);
     m_showMap = new QAction(tr("Show &map"), this);
     m_showMap->setCheckable(true);
@@ -147,6 +185,7 @@ MainWindow::MainWindow(AppContext* ctx, QWidget* parent) : QMainWindow(parent), 
     // ---- sound
     m_audio = new TunerAudio(this);
     connect(r, &radio::RadioManager::audio, this, [this](const QByteArray& pcm) { m_audio->push(pcm, radio::WideReceiver::kAudioRate); });
+    connect(ctx->engine()->gmrs.get(), &GmrsCollector::audio, this, [this](const QByteArray& pcm) { m_audio->push(pcm, 32000); }, Qt::QueuedConnection);
     m_dongles = new QLabel(this);
     m_dongles->setTextFormat(Qt::RichText);
     m_playing = mutedLabel(QString(), this);
@@ -216,6 +255,8 @@ void MainWindow::openPage(const QString& id)
 {
     if (id == QLatin1String("settings"))
         openSettings();
+    else if (id == QLatin1String("log"))   // it was a tab of its own
+        openPage(QStringLiteral("contacts"));
     else if (m_pages.contains(id))
         m_tabs->setCurrentWidget(m_pages.value(id));
     else if (allSourceIds().contains(id))
@@ -287,6 +328,9 @@ void MainWindow::currentChanged(int i)
 {
     if (auto* sig = qobject_cast<SignalTab*>(m_tabs->widget(i))) {
         m_ctx->engine()->radio->focus(sig->id());
+        m_audio->clear();
+    } else if (m_tabs->widget(i) == m_tuner && m_tuner->id()) {
+        m_ctx->engine()->radio->focus(m_tuner->id());
         m_audio->clear();
     }
     updateStatus();
@@ -364,11 +408,9 @@ void MainWindow::buildMenus()
     receivers->addSeparator();
     receivers->addAction(tr("Start all"), m_ctx->engine()->controller, &MonitorController::startAll);
     receivers->addAction(tr("Stop all"), m_ctx->engine()->controller, &MonitorController::stopAll);
-    receivers->addSeparator();
-    receivers->addAction(tr("&Dongles…"), this, &MainWindow::openRadioSettings);
 
     QMenu* view = menuBar()->addMenu(tr("&View"));
-    const std::pair<QString, QString> pages[] = {{QStringLiteral("sweep"), tr("&Sweep")}, {QStringLiteral("contacts"), tr("&Contacts")}, {QStringLiteral("log"), tr("&Log")}};
+    const std::pair<QString, QString> pages[] = {{QStringLiteral("sweep"), tr("&Sweep")}, {QStringLiteral("tuner"), tr("&Tuner")}, {QStringLiteral("data"), tr("&Data")}, {QStringLiteral("lora"), tr("&LoRa")}, {QStringLiteral("gmrs"), tr("&GMRS")}, {QStringLiteral("scanlist"), tr("Sc&anlist")}, {QStringLiteral("contacts"), tr("&Contacts")}};
     int key = Qt::Key_1;
     for (const auto& [id, title] : pages) {
         QAction* a = view->addAction(title, this, [this, p = id] { openPage(p); });
@@ -383,7 +425,7 @@ void MainWindow::buildMenus()
     QMenu* themeMenu = view->addMenu(tr("&Theme"));
     m_themeGroup = new QActionGroup(this);
     for (auto [mode, label] : {std::pair{ThemeMode::System, tr("&System")}, std::pair{ThemeMode::Dark, tr("&Dark")},
-                               std::pair{ThemeMode::Light, tr("&Light")}}) {
+                               std::pair{ThemeMode::Black, tr("&Black")}, std::pair{ThemeMode::Light, tr("&Light")}}) {
         QAction* a = themeMenu->addAction(label);
         a->setCheckable(true);
         a->setData(themeModeName(mode));
@@ -398,8 +440,11 @@ void MainWindow::buildMenus()
     });
     full->setShortcut(QKeySequence::FullScreen);
 
-    view->addSeparator();
-    view->addAction(tr("&Settings"), this, &MainWindow::openSettings);
+    QMenu* settings = menuBar()->addMenu(tr("&Settings"));
+    QAction* prefs = settings->addAction(tr("&Settings…"), this, &MainWindow::openSettings);
+    prefs->setShortcut(QKeySequence::Preferences);
+    prefs->setMenuRole(QAction::PreferencesRole);
+    settings->addAction(tr("&Dongles…"), this, &MainWindow::openRadioSettings);
 
     QMenu* help = menuBar()->addMenu(tr("&Help"));
     QAction* about = help->addAction(tr("&About sdrint"), this, [this] {
@@ -432,18 +477,20 @@ void MainWindow::updateStatus()
     Engine* e = m_ctx->engine();
     const ThemeColors& c = theme();
     QStringList parts;
-    for (const device::DongleInfo& d : e->controller->devices()) {
+    const QList<device::DongleInfo> devs = e->controller->devices();
+    const QHash<QString, QString> labels = device::dongleLabels(devs);
+    for (const device::DongleInfo& d : devs) {
         const QString owner = e->arbiter->ownerOfDevice(d.id), use = e->radio->deviceUse(d.id);
         QString what = !d.openable ? tr("problem") : !use.isEmpty() ? use : owner.isEmpty() ? tr("free") : owner;
         const QColor col = !d.openable ? c.bad : what == tr("free") ? c.muted : c.ok;
         parts << QStringLiteral("<span style='color:%1'>●</span> <b>%2</b> %3")
-                     .arg(col.name(), (d.serial.isEmpty() ? d.displayName() : d.serial).toHtmlEscaped(), what.toHtmlEscaped());
+                     .arg(col.name(), labels.value(d.id).toHtmlEscaped(), what.toHtmlEscaped());
     }
     const QString text = parts.isEmpty() ? (e->deviceMonitor->hasScanned() ? tr("No dongle") : tr("Looking for dongles…"))
                                          : parts.join(QStringLiteral(" &nbsp; &nbsp; "));
     if (m_dongles->text() != text)
         m_dongles->setText(text);
-    const double hz = e->radio->frequency(e->radio->focused());
+    const double hz = e->radio->heardFrequency();
     const QString playing = m_audio->problem().isEmpty() ? (hz > 0 ? tr("Sound: %1").arg(hz / 1e6, 0, 'f', 4) : QString()) : m_audio->problem();
     if (m_playing->text() != playing)
         m_playing->setText(playing);

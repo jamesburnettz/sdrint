@@ -50,7 +50,7 @@ bool AppSettings::isMeshcoreBandwidth(double hz)
 
 const QStringList& AppSettings::radioSources()
 {
-    static const QStringList s{kSourceMeshcore};
+    static const QStringList s{kSourceMeshcore, kSourceIsm, kSourceUat, kSourceVdl2};
     return s;
 }
 
@@ -60,6 +60,16 @@ AppSettings::Radio AppSettings::defaultRadio(const QString& source)
     if (source == kSourceMeshcore) {
         r.freqsHz = {910.525e6};   // US/Canada recommended preset
         r.icon = {QStringLiteral("#3fd2ff"), 1.3};
+    } else if (source == kSourceIsm) {
+        r.freqsHz = {433.92e6};
+        r.icon = {QStringLiteral("#f0a030"), 1.0};
+    } else if (source == kSourceUat) {
+        r.freqsHz = {978e6};
+        r.icon = {QStringLiteral("#ffb000"), 1.0};   // not used: they are aircraft
+    } else if (source == kSourceVdl2) {
+        // the common signalling channel first, then the others used in the US and Europe
+        r.freqsHz = {136.975e6, 136.650e6, 136.700e6, 136.725e6, 136.775e6, 136.800e6, 136.825e6, 136.875e6};
+        r.icon = {QStringLiteral("#ffb000"), 1.0};
     }
     return r;
 }
@@ -79,7 +89,14 @@ QString AppSettings::radioFreqError(const QString& source, const QList<double>& 
     for (double hz : f)
         if (!(hz >= 24e6 && hz <= 1766e6))
             return QStringLiteral("frequencies must be between 24 and 1766 MHz");
-    Q_UNUSED(source);
+    if (source == kSourceVdl2) {   // several channels, on one dongle
+        const auto [lo, hi] = std::minmax_element(f.begin(), f.end());
+        if (f.size() > 8)
+            return QStringLiteral("at most 8 channels");
+        if (*hi - *lo > 800e3)
+            return QStringLiteral("the channels must be within 800 kHz of each other");
+        return {};
+    }
     if (f.size() != 1)
         return QStringLiteral("one frequency only");
     return {};
@@ -126,6 +143,24 @@ void AppSettings::load(QSettings& s)
     meshFreqHz = s.value(QStringLiteral("mesh/freqHz"), d.meshFreqHz).toDouble();
     meshGainTenths = s.value(QStringLiteral("mesh/gainTenths"), d.meshGainTenths).toInt();
     meshPpm = s.value(QStringLiteral("mesh/ppm"), 0).toInt();
+    loraCenterHz = s.value(QStringLiteral("lora/centerHz"), d.loraCenterHz).toDouble();
+    if (loraCenterHz < 24e6 || loraCenterHz > 1766e6)
+        loraCenterHz = d.loraCenterHz;
+    loraDeviceId = s.value(QStringLiteral("lora/deviceId")).toString();
+    loraGainTenths = s.value(QStringLiteral("lora/gainTenths"), d.loraGainTenths).toInt();
+    loraPpm = s.value(QStringLiteral("lora/ppm"), 0).toInt();
+    gmrsWatch = std::clamp(s.value(QStringLiteral("gmrs/watch"), d.gmrsWatch).toInt(), -3, 29);
+    gmrsDeviceId = s.value(QStringLiteral("gmrs/deviceId")).toString();
+    gmrsGainTenths = s.value(QStringLiteral("gmrs/gainTenths"), d.gmrsGainTenths).toInt();
+    gmrsSquelchDb = std::clamp(s.value(QStringLiteral("gmrs/squelchDb"), d.gmrsSquelchDb).toDouble(), 3.0, 40.0);
+    gmrsCtcss = s.value(QStringLiteral("gmrs/ctcss"), true).toBool();
+    gmrsDcs = s.value(QStringLiteral("gmrs/dcs"), true).toBool();
+    gmrsDcsInverted = s.value(QStringLiteral("gmrs/dcsInverted"), true).toBool();
+    gmrsSensitivity = std::clamp(s.value(QStringLiteral("gmrs/sensitivity"), 1).toInt(), 0, 2);
+    gmrsData = s.value(QStringLiteral("gmrs/data"), true).toBool();
+    gmrsFrs = s.value(QStringLiteral("gmrs/frs"), false).toBool();
+    gmrsSound = s.value(QStringLiteral("gmrs/sound"), false).toBool();
+    gmrsIgnored = s.value(QStringLiteral("gmrs/ignored")).toStringList();
     meshDecodePublic = s.value(QStringLiteral("mesh/decodePublic"), true).toBool();
     meshChannels.clear();
     for (const QString& stored : s.value(QStringLiteral("mesh/channels")).toStringList()) {
@@ -177,7 +212,11 @@ void AppSettings::load(QSettings& s)
     homeLat = optDouble(s.value(QStringLiteral("home/lat")));
     homeLon = optDouble(s.value(QStringLiteral("home/lon")));
     resumeLastMode = s.value(QStringLiteral("general/resumeLastMode"), false).toBool();
-    alternateSec = std::clamp(s.value(QStringLiteral("general/alternateSeconds"), d.alternateSec).toInt(), 5, 600);
+    alternateSec = std::clamp(s.value(QStringLiteral("general/alternateSeconds"), d.alternateSec).toInt(), 0, 600);
+    if (!s.value(QStringLiteral("general/turnsDefault6"), false).toBool() && alternateSec == 20)
+        alternateSec = d.alternateSec;   // the old default: the new one
+    if (alternateSec > 0)
+        alternateSec = std::max(alternateSec, 5);
     staleEnabled = s.value(QStringLiteral("general/staleEnabled"), false).toBool();
     aprsStaleSec = std::clamp(s.value(QStringLiteral("aprs/staleSeconds"), 0).toInt(), 0, 7 * 86400);
     adsbStaleSec = std::clamp(s.value(QStringLiteral("adsb/staleSeconds"), 0).toInt(), 0, 7 * 86400);
@@ -232,6 +271,22 @@ void AppSettings::save(QSettings& s) const
     s.setValue(QStringLiteral("mesh/freqHz"), meshFreqHz);
     s.setValue(QStringLiteral("mesh/gainTenths"), meshGainTenths);
     s.setValue(QStringLiteral("mesh/ppm"), meshPpm);
+    s.setValue(QStringLiteral("lora/centerHz"), loraCenterHz);
+    s.setValue(QStringLiteral("lora/deviceId"), loraDeviceId);
+    s.setValue(QStringLiteral("lora/gainTenths"), loraGainTenths);
+    s.setValue(QStringLiteral("lora/ppm"), loraPpm);
+    s.setValue(QStringLiteral("gmrs/watch"), gmrsWatch);
+    s.setValue(QStringLiteral("gmrs/deviceId"), gmrsDeviceId);
+    s.setValue(QStringLiteral("gmrs/gainTenths"), gmrsGainTenths);
+    s.setValue(QStringLiteral("gmrs/squelchDb"), gmrsSquelchDb);
+    s.setValue(QStringLiteral("gmrs/ctcss"), gmrsCtcss);
+    s.setValue(QStringLiteral("gmrs/dcs"), gmrsDcs);
+    s.setValue(QStringLiteral("gmrs/dcsInverted"), gmrsDcsInverted);
+    s.setValue(QStringLiteral("gmrs/sensitivity"), gmrsSensitivity);
+    s.setValue(QStringLiteral("gmrs/data"), gmrsData);
+    s.setValue(QStringLiteral("gmrs/frs"), gmrsFrs);
+    s.setValue(QStringLiteral("gmrs/sound"), gmrsSound);
+    s.setValue(QStringLiteral("gmrs/ignored"), gmrsIgnored);
     s.setValue(QStringLiteral("mesh/decodePublic"), meshDecodePublic);
     QStringList storedChannels;
     for (const QString& c : meshChannels) {
@@ -263,6 +318,7 @@ void AppSettings::save(QSettings& s) const
     s.setValue(QStringLiteral("home/lon"), homeLon ? QVariant(*homeLon) : QVariant(QString()));
     s.setValue(QStringLiteral("general/resumeLastMode"), resumeLastMode);
     s.setValue(QStringLiteral("general/alternateSeconds"), alternateSec);
+    s.setValue(QStringLiteral("general/turnsDefault6"), true);
     s.setValue(QStringLiteral("general/staleEnabled"), staleEnabled);
     s.setValue(QStringLiteral("aprs/staleSeconds"), aprsStaleSec);
     s.setValue(QStringLiteral("adsb/staleSeconds"), adsbStaleSec);

@@ -5,13 +5,18 @@
 #include "adsb/aircraft_db.h"
 #include "adsb/learned_db.h"
 #include "app_context.h"
+#include "widgets/map_view.h"
+#include "widgets/window_combo.h"
+#include "core/app_paths.h"
 #include "helpers.h"
 #include "models/entity_model.h"
 #include "models/source_chips.h"
+#include "pages/packet_list.h"
 #include "services/aircraft_update.h"
 #include "theme.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QFormLayout>
@@ -24,6 +29,8 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QSplitter>
+#include <QTabWidget>
 #include <QTableView>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -105,25 +112,38 @@ StationsPage::StationsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
     });
     connect(ctx->aircraftDb(), &services::AircraftDbStore::updateFinished, this, &StationsPage::updateDbInfo);
 
+    // two lists: every contact, and each time somebody talked on an analog channel
+    auto* tabs = new QTabWidget(this);
+    tabs->setDocumentMode(true);
+    auto* all = new QWidget(tabs);
+    auto* av = new QVBoxLayout(all);
+    av->setContentsMargins(0, 8, 0, 0);
+    av->setSpacing(10);
+    tabs->addTab(all, tr("Contacts"));
+
     // tool bar
     auto* bar = new QHBoxLayout;
     bar->setSpacing(10);
     m_chips = new SourceChips(this);
     bar->addWidget(m_chips);
+    bar->addStretch();
+    bar->addWidget(mutedLabel(tr("Heard in"), this));
+    bar->addWidget(new WindowCombo(ctx, this));   // the same as the map's
+    av->addLayout(bar);
+    bar = new QHBoxLayout;
+    bar->setSpacing(10);
     m_text = new QLineEdit(this);
-    m_text->setPlaceholderText(tr("Filter…"));
+    m_text->setPlaceholderText(tr("Search call sign, ICAO, text…"));
     m_text->setClearButtonEnabled(true);
+    m_text->setMinimumWidth(120);
     bar->addWidget(m_text, 1);
-    bar->addWidget(mutedLabel(tr("Seen in"), this));
-    m_window = new QComboBox(this);
-    m_window->addItem(tr("15 min"), 15);
-    m_window->addItem(tr("1 hour"), 60);
-    m_window->addItem(tr("6 hours"), 360);
-    m_window->addItem(tr("24 hours"), 1440);
-    m_window->addItem(tr("all time"), 0);
-    m_window->setCurrentIndex(1);
-    bar->addWidget(m_window);
-    v->addLayout(bar);
+    m_position = new QCheckBox(tr("With position"), this);
+    bar->addWidget(m_position);
+    av->addLayout(bar);
+
+    auto* tv = new QVBoxLayout;
+    tv->setContentsMargins(0, 0, 0, 0);
+    tv->setSpacing(6);
 
     m_model = new EntityTableModel(this);
     m_proxy = new EntityFilterProxy(this);
@@ -148,7 +168,7 @@ StationsPage::StationsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
     hh->setSectionResizeMode(QHeaderView::Interactive);
     hh->setSectionResizeMode(EntityTableModel::Summary, QHeaderView::Stretch);
     const int cw = m_table->fontMetrics().horizontalAdvance(QLatin1Char('0'));
-    m_table->setColumnWidth(EntityTableModel::Source, cw * 12);
+    m_table->setColumnWidth(EntityTableModel::Source, cw * 15);   // "462.5625 MHz"
     m_table->setColumnWidth(EntityTableModel::Station, cw * 22);
     m_table->setColumnWidth(EntityTableModel::Packets, cw * 9);
     m_table->setColumnWidth(EntityTableModel::Altitude, cw * 8);
@@ -156,9 +176,39 @@ StationsPage::StationsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
     m_table->setColumnWidth(EntityTableModel::Position, cw * 19);
     m_table->setColumnWidth(EntityTableModel::FirstSeen, cw * 20);
     m_table->setColumnWidth(EntityTableModel::LastSeen, cw * 12);
-    v->addWidget(m_table, 1);
+    m_table->setMinimumHeight(80);
+    tv->addWidget(m_table, 1);
     m_count = mutedLabel(QString(), this);
-    v->addWidget(m_count);
+    tv->addWidget(m_count);
+    av->addLayout(tv, 1);
+
+    auto* voice = new QWidget(tabs);
+    auto* vv = new QVBoxLayout(voice);
+    vv->setContentsMargins(0, 8, 0, 0);
+    vv->setSpacing(6);
+    auto* vbar = new QHBoxLayout;
+    vbar->addWidget(mutedLabel(tr("Each time somebody talked on an analog channel that was listened to: on the Tuner, "
+                                  "a frequency's tab, the scanlist or the sweep."),
+                               voice),
+                    1);
+    vbar->addWidget(mutedLabel(tr("Heard in"), voice));
+    vbar->addWidget(new WindowCombo(ctx, voice));
+    vv->addLayout(vbar);
+    m_voice = new PacketList(ctx, voice);
+    m_voice->setTitle(tr("Analog voice"));
+    vv->addWidget(m_voice, 1);
+    tabs->addTab(voice, tr("Analog Voice"));
+    v->addWidget(tabs, 1);
+    auto voiceFilter = [this] {
+        PacketList::Filter f;
+        f.sources = EventFilter::Voice;
+        f.windowMin = m_ctx->settings().mapWindowMin;
+        m_voice->setFilter(f);
+    };
+    voiceFilter();
+    connect(MapModel::of(ctx), &MapModel::windowChanged, this, voiceFilter);
+    connect(m_voice, &PacketList::eventActivated, this, &StationsPage::eventActivated);
+    connect(m_voice, &PacketList::showOnMap, this, &StationsPage::showOnMap);
 
     connect(m_table, &QTableView::activated, this,
             [this](const QModelIndex& i) { activateRow(m_proxy->mapToSource(i).row()); });
@@ -171,7 +221,11 @@ StationsPage::StationsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
         m_proxy->setText(t);
         updateCount();
     });
-    connect(m_window, &QComboBox::currentIndexChanged, this, &StationsPage::reload);
+    connect(m_position, &QCheckBox::toggled, this, [this](bool on) {
+        m_proxy->setOnlyWithPosition(on);
+        updateCount();
+    });
+    connect(MapModel::of(ctx), &MapModel::windowChanged, this, &StationsPage::reload);
 
     DatabaseService* db = ctx->engine()->db;
     connect(db, &DatabaseService::entitiesResult, this, [this](int id, const QList<EntityState>& list) {
@@ -214,13 +268,13 @@ void StationsPage::showEvent(QShowEvent* e)
 
 void StationsPage::reload()
 {
-    m_request = m_ctx->engine()->db->requestEntities(qint64(m_window->currentData().toInt()) * 60000);
+    m_request = m_ctx->engine()->db->requestEntities(qint64(m_ctx->settings().mapWindowMin) * 60000);
 }
 
 void StationsPage::updateCount()
 {
     m_count->setText(tr("%n station(s)", nullptr, m_proxy->rowCount())
-                     + tr(" · double-click for the map · right-click for more"));
+                     + tr(" · double-click one for all its details, right-click for more"));
 }
 
 void StationsPage::updateDbInfo()
@@ -232,11 +286,7 @@ void StationsPage::activateRow(int row)
 {
     if (row < 0 || row >= m_model->rowCount())
         return;
-    const EntityState& e = m_model->entityAt(row);
-    if (e.lat && e.lon)
-        emit showOnMap(e.source, e.sourceId, *e.lat, *e.lon);
-    else
-        emit showPackets(e.sourceId);
+    emit showDetails(m_model->entityAt(row));
 }
 
 void StationsPage::contextMenu(const QPoint& pos)
@@ -246,10 +296,11 @@ void StationsPage::contextMenu(const QPoint& pos)
         return;
     const EntityState e = m_model->entityAt(m_proxy->mapToSource(i).row());
     QMenu menu(this);
+    menu.addAction(tr("Details…"), this, [this, e] { emit showDetails(e); });
     QAction* map = menu.addAction(tr("Show on map"));
     map->setEnabled(e.lat && e.lon);
     connect(map, &QAction::triggered, this, [this, e] { emit showOnMap(e.source, e.sourceId, *e.lat, *e.lon); });
-    menu.addAction(tr("Show packets"), this, [this, e] { emit showPackets(e.sourceId); });
+    menu.addAction(tr("Show packets"), this, [this, e] { emit showPackets(e.source, e.sourceId, e.name); });
     if (e.source == kSourceAdsb)
         menu.addAction(tr("Look up aircraft"), this, [this, e] {
             m_query->setText(e.sourceId);
@@ -367,7 +418,7 @@ void StationsPage::lookup()
         actions->addStretch();
         if (seen) {
             auto* pk = new QPushButton(tr("Packets"), box);
-            connect(pk, &QPushButton::clicked, this, [this, hex] { emit showPackets(hex); });
+            connect(pk, &QPushButton::clicked, this, [this, hex] { emit showPackets(kSourceAdsb, hex, QString()); });
             actions->addWidget(pk);
             if (seen->lat && seen->lon) {
                 const double lat = *seen->lat, lon = *seen->lon;

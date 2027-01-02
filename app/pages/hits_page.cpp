@@ -53,33 +53,6 @@ HitsPage::HitsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
     v->setContentsMargins(14, 12, 14, 8);
     v->setSpacing(8);
 
-    // ---- one frequency
-    auto* top = new QHBoxLayout;
-    top->setSpacing(8);
-    m_freq = new QLineEdit(this);
-    m_freq->setPlaceholderText(tr("Frequency in MHz, e.g. 460.450"));
-    m_freq->setClearButtonEnabled(true);
-    m_freq->setMinimumWidth(190);
-    m_freq->setMaximumWidth(340);
-    QFont big = m_freq->font();
-    big.setPointSizeF(big.pointSizeF() * 1.15);
-    m_freq->setFont(big);
-    m_mode = new QComboBox(this);
-    m_mode->addItem(tr("Automatic"), -1);
-    for (radio::Mode m : {radio::Mode::Nfm, radio::Mode::Wfm, radio::Mode::Am})
-        m_mode->addItem(radio::modeLabel(m), int(m));
-    m_mode->setToolTip(tr("How it is heard. What it is gets detected either way."));
-    auto* open = new QPushButton(tr("Open"), this);
-    open->setProperty("role", QStringLiteral("primary"));
-    auto* dongles = new QPushButton(tr("Dongles…"), this);
-    dongles->setToolTip(tr("Gain, frequency correction, squelch"));
-    top->addWidget(m_freq);
-    top->addWidget(m_mode);
-    top->addWidget(open);
-    top->addStretch();
-    top->addWidget(dongles);
-    v->addLayout(top);
-
     // ---- sweep
     auto* split = new QSplitter(Qt::Vertical, this);   // the sweep above, the list below
     split->setChildrenCollapsible(false);
@@ -132,6 +105,11 @@ HitsPage::HitsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
     row->addWidget(m_identSec);
     m_continuous = new QCheckBox(tr("Keep sweeping"), card);
     row->addWidget(m_continuous);
+    m_lora = new QCheckBox(tr("Look for LoRa"), card);
+    m_lora->setToolTip(tr("In the 433, 868 and 902–928 MHz bands, every sweep step is searched for LoRa chirps, at any "
+                          "spreading factor and bandwidth, also below the noise. What is found is listed at once, with its "
+                          "settings and the network it most likely belongs to, and goes to Contacts."));
+    row->addWidget(m_lora);
     row->addStretch();
     row->addWidget(mutedLabel(tr("Verify with"), card));
     m_verify = new VerifyDongles(ctx, card);
@@ -171,7 +149,7 @@ HitsPage::HitsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
     auto* noise = new QPushButton(tr("Learn my noise"), this);
     noise->setToolTip(tr("Sweeps once with the antenna unplugged: what is found then comes from the dongle or the computer and is ignored"));
     auto* clear = new QPushButton(tr("Clear"), this);
-    clear->setToolTip(tr("Remove what sweeps found (not what you typed in, ignored or wrote a note on)"));
+    clear->setToolTip(tr("Empty the list (when it shows the ignored ones: forget what was learned as noise)"));
     bar->addWidget(m_show);
     bar->addWidget(m_text);
     bar->addWidget(m_count, 1);
@@ -217,9 +195,6 @@ HitsPage::HitsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
     v->addWidget(split, 1);
 
     // ---- what it does
-    connect(open, &QPushButton::clicked, this, &HitsPage::openTyped);
-    connect(m_freq, &QLineEdit::returnPressed, this, &HitsPage::openTyped);
-    connect(dongles, &QPushButton::clicked, this, &HitsPage::openRadioSettings);
     connect(m_band, &QComboBox::activated, this, [this](int i) {
         if (i > 0)
             setRangeFields(kBands[i - 1].lo * 1e6, kBands[i - 1].hi * 1e6);
@@ -239,7 +214,12 @@ HitsPage::HitsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
                                      QMessageBox::Ok | QMessageBox::Cancel) == QMessageBox::Ok)
             startSweep(true);
     });
-    connect(clear, &QPushButton::clicked, m_radio->hits(), &radio::HitList::clearFound);
+    connect(clear, &QPushButton::clicked, this, [this] {
+        if (m_show->currentIndex() == HitFilter::Ignored)
+            m_radio->hits()->clearIgnored();
+        else
+            m_radio->hits()->clearFound();
+    });
     connect(m_table, &QTableView::doubleClicked, this, &HitsPage::activate);
     auto* enter = new QShortcut(QKeySequence(Qt::Key_Return), m_table);
     enter->setContext(Qt::WidgetShortcut);
@@ -261,6 +241,7 @@ HitsPage::HitsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ct
     m_threshold->setValue(c.thresholdDb);
     m_identSec->setValue(c.identifySec);
     m_continuous->setChecked(c.continuous);
+    m_lora->setChecked(c.lora);
     setRangeFields(c.ranges.value(0).first, c.ranges.value(0).second);
 
     refresh();
@@ -277,18 +258,6 @@ void HitsPage::message(const QString& text, bool bad)
 {
     m_status->setText(text);
     m_status->setStyleSheet(bad ? QStringLiteral("color: %1").arg(theme().bad.name()) : QString());
-}
-
-void HitsPage::openTyped()
-{
-    const double hz = radio::parseFrequency(m_freq->text());
-    if (hz <= 0) {
-        message(tr("Enter a frequency from 24 to 1766 MHz."), true);
-        return;
-    }
-    const int m = m_mode->currentData().toInt();
-    emit openSignal(hz, m < 0 ? radio::guessMode(hz) : radio::Mode(m));
-    m_freq->clear();
 }
 
 void HitsPage::startStop()
@@ -312,6 +281,7 @@ void HitsPage::startSweep(bool learn)
     c.thresholdDb = m_threshold->value();
     c.identifySec = m_identSec->value();
     c.continuous = m_continuous->isChecked();
+    c.lora = m_lora->isChecked();
     c.learn = learn;
     m_view->setRange(lo, hi);
     QString err;
@@ -324,8 +294,7 @@ void HitsPage::refresh()
     const bool on = m_radio->sweepWanted();
     m_dongle->refresh(m_radio->chosenScanDevice(), on ? m_radio->sweepScanner() : QString());
     m_verify->refresh();
-    m_start->setText(on ? tr("Stop sweep") : tr("Start sweep"));
-    setStyleProperty(m_start, "role", on ? QStringLiteral("danger") : QStringLiteral("primary"));
+    showStartStop(m_start, on, tr("Start the sweep with the dongle chosen beside it"), tr("Stop the sweep"));
     m_progress->setVisible(on);
     m_view->setVerifying(on, m_radio->sweepChecks(), m_radio->sweepQueue());
     if (on) {
@@ -341,7 +310,7 @@ void HitsPage::refresh()
     }
     int open = 0;
     for (const radio::Hit& h : m_radio->hits()->hits())
-        open += !h.listed() && !h.ignored;
+        open += h.service.isEmpty() && h.seen > 0 && !h.listed() && !h.ignored;
     m_count->setText(tr("%n listed", nullptr, m_filter->rowCount()) + (open ? tr(" · %1 not verified yet").arg(open) : QString()));
 }
 

@@ -28,6 +28,7 @@ public:
     void setLabel(const QString& text);
     void setTargetHz(double hz);
     void setCompact(bool compact);          // dashboard: short, fewer labels
+    void setMini(bool mini);                // a small trace in a list: no labels, thin edges
     void setPeakHold(bool on);
     void setAverage(bool on);
     void setAutoRange(bool on, double minDb = -120, double maxDb = -10);
@@ -39,6 +40,19 @@ public:
     double fullSpan() const { return m_last.sampleRateHz; }   // of the rows; 0: none yet
     void setBandwidth(double hz);           // shaded around the target
     void pulse();                           // a packet was decoded
+    // Channels marked on the spectrum and the waterfall: a line and a label
+    // each; a busy one's label is lit, with what it says.
+    struct Mark {
+        double hz = 0;
+        QString label;
+        bool minor = false;    // drawn fainter (FRS between the others)
+        bool busy = false;
+        QString detail;        // shown beside a busy one's label
+    };
+    void setMarks(const QList<Mark>& marks);
+    // The middle of the signal around hz (within halfWidth), by its power over
+    // the noise in the slow average; hz when nothing stands out there.
+    double centreNear(double hz, double halfWidth) const;
 
     void push(const dsp::SpectrumRow& row);
     qint64 lastRowMs() const { return m_lastRowMs; }
@@ -83,10 +97,12 @@ private:
 
     QString m_source;
     QString m_label;
+    QList<Mark> m_marks;
     double m_target = 0;
     double m_viewCenter = 0, m_viewSpan = 0, m_bandwidth = 0;
     int m_wheel = 0;
     bool m_compact = false;
+    bool m_mini = false;
     bool m_peakOn = true;
     bool m_avgOn = true;
     bool m_auto = true;

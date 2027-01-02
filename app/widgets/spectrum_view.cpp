@@ -57,7 +57,15 @@ QSize SpectrumView::sizeHint() const
 
 QSize SpectrumView::minimumSizeHint() const
 {
-    return QSize(200, m_compact ? 70 : 140);
+    return m_mini ? QSize(80, 24) : QSize(200, m_compact ? 70 : 140);
+}
+
+void SpectrumView::setMini(bool mini)
+{
+    m_mini = mini;
+    m_compact = m_compact || mini;
+    updateGeometry();
+    requestFrame();
 }
 
 void SpectrumView::setLabel(const QString& text)
@@ -182,6 +190,26 @@ void SpectrumView::mousePressEvent(QMouseEvent* e)
     emit ctrlClicked(best);
 }
 
+double SpectrumView::centreNear(double hz, double halfWidth) const
+{
+    if (m_avg.empty() || m_spanHz <= 0)
+        return hz;
+    const double bin = m_spanHz / double(m_avg.size());
+    std::vector<float> sorted(m_avg);
+    std::nth_element(sorted.begin(), sorted.begin() + std::ptrdiff_t(sorted.size() / 2), sorted.end());
+    const double floorDb = sorted[sorted.size() / 2];
+    double sum = 0, weighted = 0;
+    for (size_t i = 0; i < m_avg.size(); ++i) {
+        const double f = m_centerHz + (double(i) - double(m_avg.size()) / 2) * bin;
+        if (std::fabs(f - hz) > halfWidth || m_avg[i] < floorDb + 3)
+            continue;
+        const double excess = std::pow(10.0, (m_avg[i] - floorDb) / 10) - 1;
+        sum += excess;
+        weighted += excess * f;
+    }
+    return sum > 0 ? weighted / sum : hz;
+}
+
 // The second click of a double-click: the first one has moved the view already.
 void SpectrumView::mouseDoubleClickEvent(QMouseEvent* e)
 {
@@ -278,13 +306,13 @@ void SpectrumView::display(const dsp::SpectrumRow& full, bool isNew)
 
 QRectF SpectrumView::plotRect() const
 {
-    const double left = m_compact ? 6 : 44;
-    const double top = m_compact ? 6 : 10;
-    const double bottom = m_compact ? 18 : 24;
+    const double left = m_mini ? 1 : m_compact ? 6 : 44;
+    const double top = m_mini ? 1 : m_compact ? 6 : 10;
+    const double bottom = m_mini ? 1 : m_compact ? 18 : 24;
     double h = height() - top - bottom;
     if (m_waterfallOn)
         h = std::max(60.0, h * 0.45);
-    return QRectF(left, top, std::max(10.0, width() - left - 8), std::max(10.0, h));
+    return QRectF(left, top, std::max(10.0, width() - left - (m_mini ? 1 : 8)), std::max(10.0, h));
 }
 
 QRectF SpectrumView::waterfallRect() const
@@ -415,6 +443,18 @@ void SpectrumView::leaveEvent(QEvent*)
     update();
 }
 
+void SpectrumView::setMarks(const QList<Mark>& marks)
+{
+    bool same = marks.size() == m_marks.size();
+    for (int i = 0; same && i < marks.size(); ++i)
+        same = marks[i].hz == m_marks[i].hz && marks[i].label == m_marks[i].label && marks[i].busy == m_marks[i].busy
+               && marks[i].detail == m_marks[i].detail && marks[i].minor == m_marks[i].minor;
+    if (same)
+        return;
+    m_marks = marks;
+    requestFrame();
+}
+
 void SpectrumView::paintEvent(QPaintEvent*)
 {
     m_lastPaintMs = m_clock.elapsed();
@@ -454,8 +494,8 @@ void SpectrumView::paintEvent(QPaintEvent*)
             gridLines.append(QLineF(x, pr.top(), x, pr.bottom()));
             const QString label = QString::number(f / 1e6, 'f', decimals);
             const double half = fm.horizontalAdvance(label) / 2 + 2;
-            if (x - half < pr.left() || x + half > pr.right())
-                continue;   // would be cut off at the edge
+            if (m_mini || x - half < pr.left() || x + half > pr.right())
+                continue;   // no room, or would be cut off at the edge
             p.setPen(c.gridText);
             p.drawText(QRectF(x - 40, pr.bottom() + 2, 80, fm.height()), Qt::AlignHCenter | Qt::AlignTop, label);
         }
@@ -577,8 +617,41 @@ void SpectrumView::paintEvent(QPaintEvent*)
         p.restore();
         p.setRenderHint(QPainter::Antialiasing);
 
-        // hover readout
-        if (m_hoverX >= 0) {
+        // the channels: a line each, and its label along the top (in two
+        // rows when they are too close for one)
+        if (!m_marks.isEmpty()) {
+            QFont bold = small;
+            bold.setBold(true);
+            const QFontMetricsF bfm(bold);
+            double rowEnd[2] = {-1e9, -1e9};
+            for (const Mark& m : std::as_const(m_marks)) {
+                const double x = std::round(xOfHz(m.hz)) + 0.5;
+                if (x < pr.left() || x > pr.right())
+                    continue;
+                QColor line = m.busy ? c.ok : c.muted;
+                line.setAlpha(m.busy ? 200 : m.minor ? 70 : 120);
+                p.setPen(QPen(line, 1, m.minor ? Qt::DotLine : Qt::DashLine));
+                p.drawLine(QPointF(x, pr.top()), QPointF(x, pr.bottom()));
+                const QString text = m.busy && !m.detail.isEmpty() ? m.label + QStringLiteral(" · ") + m.detail : m.label;
+                const double w = bfm.horizontalAdvance(text) + 8, h = bfm.height() + 2;
+                double left = std::clamp(x - w / 2, pr.left(), pr.right() - w);
+                const int row = left > rowEnd[0] + 2 ? 0 : left > rowEnd[1] + 2 ? 1 : (rowEnd[0] < rowEnd[1] ? 0 : 1);
+                rowEnd[row] = left + w;
+                const QRectF box(left, pr.top() + 2 + row * (h + 2), w, h);
+                QColor bg = m.busy ? c.ok : c.plotBg;
+                bg.setAlpha(m.busy ? 230 : 200);
+                p.setPen(Qt::NoPen);
+                p.setBrush(bg);
+                p.drawRoundedRect(box, 3, 3);
+                p.setFont(bold);
+                p.setPen(m.busy ? (c.dark ? QColor(0x0b, 0x12, 0x1c) : QColor(Qt::white)) : (m.minor ? c.muted : c.text));
+                p.drawText(box, Qt::AlignCenter, text);
+                p.setFont(small);
+            }
+        }
+
+        // hover readout (no room for it in a mini one)
+        if (m_hoverX >= 0 && !m_mini) {
             const double x = pr.left() + m_hoverX * pr.width();
             const size_t bin = std::min(n - 1, size_t(m_hoverX * n));
             const double hz = m_centerHz + (m_hoverX - 0.5) * m_spanHz;
@@ -595,7 +668,7 @@ void SpectrumView::paintEvent(QPaintEvent*)
         }
     } else {
         p.setPen(c.muted);
-        p.drawText(pr, Qt::AlignCenter, tr("Waiting for samples…"));
+        p.drawText(pr, Qt::AlignCenter, m_mini ? tr("Waiting…") : tr("Waiting for samples…"));
     }
 
     // label
@@ -623,6 +696,14 @@ void SpectrumView::paintEvent(QPaintEvent*)
         } else {
             p.drawImage(wr.topLeft(), m_waterfall);
         }
+        if (haveData)   // the channels, down the waterfall
+            for (const Mark& m : std::as_const(m_marks)) {
+                const double x = std::round(wr.left() + ((m.hz - m_centerHz) / m_spanHz + 0.5) * wr.width()) + 0.5;
+                if (x < wr.left() || x > wr.right())
+                    continue;
+                p.setPen(QPen(m.busy ? QColor(120, 255, 160, 150) : QColor(255, 255, 255, m.minor ? 35 : 60), 1, m.minor ? Qt::DotLine : Qt::DashLine));
+                p.drawLine(QPointF(x, wr.top()), QPointF(x, wr.bottom()));
+            }
         if (m_hoverX >= 0 && haveData) {
             const double x = wr.left() + m_hoverX * wr.width();
             p.setPen(QPen(QColor(255, 255, 255, 170), 1, Qt::DotLine));

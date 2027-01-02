@@ -13,7 +13,7 @@ namespace sdrint::sim {
 
 // Turns the simulated world into RTL-SDR style IQ samples for whatever the
 // simulated dongle is tuned to: around 1090 MHz Mode S squitters, anywhere
-// else the APRS channel with packets, plus a noise floor, steady carriers, a
+// else the APRS channel with packets, somebody talking on GMRS 1 now and then, plus a noise floor, steady carriers, a
 // drifting signal and the dongle's DC spike, so the waterfall looks real.
 class SimGenerator : public device::SampleGenerator {
 public:
@@ -29,6 +29,22 @@ private:
     void genMeshcore(const device::TuneConfig& cfg, size_t pairs, qint64 tMs);
     void genMesh(const device::TuneConfig& cfg, size_t pairs, qint64 tMs);
     void addCarrier(double freqHz, float amp, double& phase, double fs, size_t n);
+    void addTalker(const device::TuneConfig& cfg, size_t pairs, qint64 tMs);
+    void addGmrs(const device::TuneConfig& cfg, size_t pairs, qint64 tMs);
+
+public:
+    // Somebody talks on GMRS channel 1 (analog FM) for 3 s every 10 s; on
+    // GMRS 4 a radio is keyed for 3 s, 5 s later, with nobody talking.
+    static constexpr double kTalkerHz = 462.5625e6, kCarrierHz = 462.6375e6;
+    static constexpr qint64 kTalkEveryMs = 10000, kTalkMs = 3000, kCarrierAtMs = 5000;
+    // On the GMRS repeater channels, every 20 s (kGmrsEveryMs): GMRS 19 and its
+    // input with CTCSS 141.3 Hz, GMRS 17 with DCS 023, the input of GMRS 21
+    // with DCS 411, FRS 7 with no tone, and DTMF digits on GMRS 21 (100.0 Hz).
+    static constexpr qint64 kGmrsEveryMs = 20000;
+
+private:
+    double m_talkPhase = 0, m_carrierPhase = 0;
+    double m_gmrsPhase[8] = {};
 
     std::shared_ptr<SimWorld> m_world;
     int m_index;
@@ -52,11 +68,13 @@ private:
     std::deque<MeshTx> m_mcQueue;
     std::vector<cf> m_mcTx;
     size_t m_mcPos = 0;
+    double m_mcPhase = 0;
     qint64 m_mcLastMs = 0;
     // current Meshtastic packet, pre-rendered
     std::deque<MeshTx> m_meshQueue;
     std::vector<cf> m_meshTx;
     size_t m_meshPos = 0;
+    double m_meshPhase = 0;
     qint64 m_meshLastMs = 0;
 };
 

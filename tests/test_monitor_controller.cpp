@@ -20,7 +20,13 @@ public:
     double sampleRate() const override { return 240000; }
     void setSpectrumOptions(int, int) override {}
     void onSamples(const uint8_t*, size_t n) override { bytes += n; }
+    void onStreamStart(const TuneConfig& c) override
+    {
+        ppm.store(c.ppm);
+        ++starts;
+    }
     std::atomic<quint64> bytes{0};
+    std::atomic<int> ppm{-999}, starts{0};
 
 private:
     QString m_name, m_src;
@@ -51,6 +57,25 @@ struct Rig {
 class TestMonitorController : public QObject {
     Q_OBJECT
 private slots:
+    // One correction per dongle, for every receiver; a change restarts the one on it.
+    void dongleCorrection()
+    {
+        Rig r(1);
+        r.ctl.setDevicePpm({{QStringLiteral("fake:0"), 7}});
+        r.ctl.monitor(QStringLiteral("aprs"));
+        QTRY_COMPARE(r.st("aprs"), OwnerState::Running);
+        QCOMPARE(r.aprs.ppm.load(), 7);
+        const int before = r.aprs.starts.load();
+        r.ctl.setDevicePpm({{QStringLiteral("fake:0"), -3}});
+        QTRY_VERIFY(r.aprs.starts.load() > before);
+        QTRY_COMPARE(r.aprs.ppm.load(), -3);
+        r.ctl.monitor(QStringLiteral("adsb"));
+        QTRY_COMPARE(r.st("adsb"), OwnerState::Running);
+        QCOMPARE(r.adsb.ppm.load(), -3);
+        r.ctl.setDevicePpm({});   // none: 0
+        QTRY_COMPARE(r.adsb.ppm.load(), 0);
+    }
+
     void noDongle()
     {
         Rig r(0);
@@ -202,7 +227,7 @@ private slots:
         QCOMPARE(r.st("ism"), OwnerState::Stopped);
         QVERIFY(r.ctl.isWaiting(QStringLiteral("ism")));
         QCOMPARE(r.ctl.statusBarText(),
-                 QStringLiteral("Monitoring: APRS + ADS-B + 433 MHz, alternating every 20 s (2 dongles)"));
+                 QStringLiteral("Monitoring: APRS + ADS-B + 433 MHz, alternating every 6 s (2 dongles)"));
         // turning 433 off ends the alternation; APRS keeps the dongle
         r.ctl.toggle(QStringLiteral("ism"));
         QVERIFY(!r.ctl.isSelected(QStringLiteral("ism")));
@@ -269,6 +294,21 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(r.st("adsb"), OwnerState::Running, 6000);
         const quint64 b = r.adsb.bytes.load();
         QTRY_VERIFY(r.adsb.bytes.load() > b);
+    }
+
+    void turnsOff()   // "Take turns" off: the one on air keeps the dongle
+    {
+        Rig r(1);
+        r.ctl.setAlternateSeconds(0);
+        r.ctl.toggle(QStringLiteral("aprs"));
+        QTRY_COMPARE(r.st("aprs"), OwnerState::Running);
+        r.ctl.toggle(QStringLiteral("adsb"));
+        QTRY_COMPARE(r.st("adsb"), OwnerState::Running);
+        QTest::qWait(6000);
+        QCOMPARE(r.st("adsb"), OwnerState::Running);
+        QVERIFY(r.ctl.isWaiting(QStringLiteral("aprs")));
+        r.ctl.setAlternateSeconds(5);   // on again: turns
+        QTRY_COMPARE_WITH_TIMEOUT(r.st("aprs"), OwnerState::Running, 8000);
     }
 
     void alternatesBetweenSelectedSources()

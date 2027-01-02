@@ -58,6 +58,8 @@ private:
     void onRow(const dsp::SpectrumRow& row);
     void onEntries(const QJsonArray& entries);
     void addCall(const QJsonObject& e);
+    void pickPpm(bool on);          // the next click in the spectrum is the signal's middle
+    void measurePpm(double hz);
     void addMessage(const QJsonObject& e);
     void addSensor(const QJsonObject& e);
     void addLog(const QJsonObject& e);
@@ -81,7 +83,9 @@ private:
     QComboBox* m_mode;
     QLabel* m_codecNote;
     QLabel *m_protoLabel, *m_state, *m_snr, *m_follow, *m_followDongleText, *m_followInfo, *m_info;
-    QPushButton *m_listen, *m_record;
+    QPushButton *m_listen, *m_record, *m_ppm;
+    QLabel* m_ppmHint;
+    bool m_ppmPick = false;
     DonglePicker *m_dongle, *m_followDongle;
     Meter* m_meter;
     QCheckBox *m_squelch, *m_followOn, *m_meaningful;

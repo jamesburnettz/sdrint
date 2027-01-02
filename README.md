@@ -7,13 +7,46 @@ are, and decodes them:
 - **Sweep** a range: every signal that a decoder could verify is listed with its
   protocol, width, modulation and how often it is on the air. (Voice without a
   squelch code, such as airband, cannot be verified: type its frequency in.)
-- **Type in a frequency**: it is received, identified and decoded.
+- **LoRa tab**: 2 MHz of a LoRa band at once, with a live spectrum and
+  waterfall, steps of 1.8 MHz up and down the band (◀ ▶ or Ctrl+Left/Right), or
+  a click in the spectrum to centre there. Every transmission is found at any
+  setting and gets a decoder of its own, which reads it by its sync word:
+  Meshtastic (headers, and messages on the public default key, the simple keys
+  and your own), MeshCore node adverts, LoRaWAN (device address, frame counter
+  and port; DevEUI and JoinEUI of join requests; the payload stays encrypted),
+  and anything else as text or bytes. Tables of the transmitters, the channels
+  heard (decoded or not) and the packets.
+- **GMRS tab**: the eight GMRS repeater channels (15-22, 462.550-462.725 MHz)
+  and their inputs (467.550-467.725 MHz), with a live spectrum and waterfall:
+  all sixteen (the dongle takes turns between the two sides and stays while a
+  channel is busy), one side at once, or a single channel. The FRS button adds
+  FRS 1-14, the interstitial channels included. Each transmission gets its
+  CTCSS tone or DCS code (with the inverted code that is the same on air),
+  length, strength and frequency error, and whether somebody talked. With Data
+  on, also every data format a Tuner signal looks for (DTMF, MDC-1200, FMS,
+  POCSAG, FLEX, EAS, M17, AX.25 at 1200 and 9600 baud; positions go on the
+  map), digital voice and other bursts by their symbol rate, and over the whole
+  band at once rtl_433's sensors and remotes and LoRa at any setting. Every
+  channel is marked on the spectrum, lit while busy; the Channels list lets you
+  untick one to ignore it; Tones heard lists who uses which tone on which
+  channel; Sound plays the busy channel.
+- **LoRa in a sweep**: with *Look for LoRa* ticked, every sweep step in the 433,
+  868 and 902–928 MHz bands is searched for LoRa chirps at any spreading factor
+  (7–12) and bandwidth (62.5–500 kHz), also below the noise floor (down to about
+  −3 dB SNR at SF7 and −12 dB at SF12). A chirp is LoRa and nothing else, so what
+  is found is listed as verified at once, with its settings and the network it
+  most likely is by its channel (Meshtastic and its preset, MeshCore, LoRaWAN
+  uplink or downlink), and goes to Contacts. Short packets on a busy band are
+  caught over time: each step is listened to for 60 ms of every pass.
+- **Type in a frequency** on the Tuner tab: it is received, identified and decoded.
 - **Digital voice**: P25 Phase 1 and 2 (and following the calls of a trunked
   system), DMR, NXDN, D-STAR, System Fusion, dPMR, M17, X2-TDMA, EDACS/ProVoice
   (AMBE+2 voice, see *Voice codecs* below)
 - **Data**: POCSAG and FLEX pagers, AIS, ACARS, packet radio, EAS alerts,
   MDC-1200, RDS, 433/915 MHz sensors
-- **APRS, ADS-B, Meshtastic and MeshCore** with positions on an offline map
+- **APRS, ADS-B, UAT (978 MHz), Meshtastic and MeshCore** with positions on an
+  offline map, and **VDL Mode 2** (the ACARS messages of airliners, up to 8
+  channels on one dongle)
 - **Analog**: NBFM, FM broadcast, AM
 
 It is **receive only**, keeps everything in a local SQLite database and
@@ -42,9 +75,11 @@ you look at). On the left are the tabs:
 
 | Tab | What it shows |
 |---|---|
-| **Sweep** | The sweep and the list of everything found or typed in. Double-click a hit to open it. *Mark all as known* makes later finds stand out as new; *Learn my noise* ignores what the dongle itself produces. |
-| **Contacts** | Each station, aircraft, node or radio once. Includes the offline aircraft lookup. |
-| **Log** | Every decoded packet, call and message. Export to CSV or JSON Lines. |
+| **Sweep** | The sweep and the list of what it found and verified (only that: frequencies tuned on the Tuner or a tab are not in it). Double-click a hit to open it; *Clear* empties the list (shown *Ignored*, it forgets what was learned as noise). *Mark all as known* makes later finds stand out as new; *Learn my noise* ignores what the dongle itself produces. |
+| **Tuner** | Type in a frequency and *Tune*: its spectrum, waterfall, sound and decoders right there, as in a frequency's own tab. *Open in a tab* gives it a tab of its own. |
+| **Data** | Start / Stop for APRS, ADS-B, UAT, VDL2, MeshCore, Meshtastic and the 433 MHz sensors, each with the dongle to use, its packet count and a small live spectrum. Receivers on the same dongle take turns, on this computer or through remote-sdr. Below them, every decoded packet, call and message, with search, pause, clear and export to CSV or JSON Lines. |
+| **Scanlist** | Your own list of frequencies and ranges, and a scan that goes over it and stops where somebody talks (below). While it scans, a bar under the frequency shows every channel scanned and its level, the squelch as a dashed line, the channels being looked at lit up and the one it stopped at marked; hover a bar for its frequency. |
+| **Contacts** | One list of everybody heard, whatever the protocol: stations, aircraft, nodes, sensors, digital radios, and analog channels where somebody talked (the frequency is the source when the protocol is not known). Only what has something to it: a position, weather, a message, a sensor reading, somebody talking; a packet that says nothing (encrypted, routing, bare telemetry) is kept on the Data tab but makes no contact. From the sweep, only positions, weather, messages, sensors and talk. Double-click one for everything about it as plain text you can copy; right-click to see only its packets. *Analog Voice* lists each transmission heard on the Tuner, a frequency's tab, the scanlist or the sweep (at least a second of open squelch): when, where, how long, how strong, and the CTCSS / DCS code. Whether somebody spoke is told from the audio: speech rises and falls with its syllables and pauses, a carrier held open, a tone or noise stays level. Those are listed as *Carrier only* and make no contact. *Heard in* is the map's time window: changing one changes the other. |
 | *a tab per signal* | Spectrum and waterfall (click to tune, Ctrl+click for a new tab, wheel to zoom where the mouse is), sound, recording, and the views that suit the signal: calls, talkgroups and radios for voice systems, messages, sensors, or the list of transmissions. |
 
 The mouse works the same way in the spectrum of the APRS, Meshtastic and MeshCore
@@ -58,6 +93,15 @@ too), DMR Tier III and Connect Plus, NXDN and EDACS. The *Control* filter shows
 only those. Nothing in an analog net tells its net control station apart:
 right-click it and choose *Mark as control*.
 
+**Scanlist:** type in a frequency (`462.5625`) or a range (`462.55-462.725`), or
+add all channels of **FRS**, **GMRS**, **GMRS Input** (what radios send to the
+repeaters) or **CB** with one button. FRS and GMRS share their 22 frequencies, so
+these are listed once, with both names. *Start scan* goes over the ticked lines,
+plays what it finds and goes on when it has been quiet for a few seconds. *Hold*
+stays on a frequency, *Skip* passes over it until the scan is started again. Unlike
+a sweep, a scan needs no proof of what a signal is: it stops at anything above
+the squelch, analog voice included.
+
 The dot on a signal's tab: green = something is on the air now, teal =
 listening, grey = waiting for a dongle.
 
@@ -67,8 +111,13 @@ A dongle takes in about 2 MHz at a time, so **one dongle receives and decodes
 any number of signals at once if they lie within about 1.6 MHz**. Beyond that:
 
 - With **one dongle**, the signal in front (and whatever fits beside it) is on
-  air and the others wait, or take turns (*Dongles… → Take turns*). A sweep and
-  listening exclude each other: the one you asked for last goes ahead.
+  air and the others take turns. **Take turns** (*Settings → Dongles…*, 6 s by
+  default) applies to whatever shares a dongle, here or on a remote receiver:
+  the Data tab's receivers among themselves, and open frequencies among
+  themselves. An open frequency (the Tuner, its tab) always goes first: the
+  receivers on its dongle pause until it is closed. Off: what has the dongle
+  keeps it and the others wait. A sweep and listening
+  exclude each other: the one you asked for last goes ahead.
 - **A sweep uses every free dongle**: one goes over the range again and again
   (the orange line), and the others verify what it finds (green boxes), from a
   queue. *Sweep with* picks the dongle that sweeps and *Verify with* the one or
@@ -100,7 +149,7 @@ tab. sdrint can use both kinds at once.
    - Windows, in a terminal opened as administrator:
      `remote-sdr --install --password something-long` (`--uninstall` removes it)
    - Linux: `sudo systemctl enable --now remote-sdr`
-2. In sdrint, press *Dongles…*, *Add* under *Remote receivers*, type the name or
+2. In sdrint, open *Settings → Dongles…*, press *Add* under *Remote receivers*, type the name or
    IP address of that computer, and *OK*.
 
 The dongle is only opened while sdrint receives from it, and one sdrint at a time
@@ -198,7 +247,7 @@ sudo modprobe -r rtl2832_sdr dvb_usb_rtl28xxu rtl2832
 
 sdrint looks for dongles every two seconds, so a dongle can be plugged in or
 out at any time. Each new dongle is opened once to check it; the result is
-shown in a banner, the status bar and *Dongles…*.
+shown in a banner, the status bar and *Settings → Dongles…*.
 
 | Shown | Meaning and fix |
 |---|---|
@@ -328,8 +377,8 @@ after the latest tag (`1.2.3+5.gabc1234`); before the first tag they are
 | `--data-dir <dir>` | where settings and the database are kept |
 | `--tune <list>` | open these frequencies in MHz, e.g. `--tune 460.45,460.175` |
 | `--sweep <range>` | sweep this range in MHz, e.g. `--sweep 450-470` |
-| `--page <page>` | open a page at start (`sweep`, `contacts`, `log`, `settings`, `aprs`, `adsb`, `mesh`, `meshcore`) |
-| `--theme <theme>` | `system`, `dark` or `light` for this run |
+| `--page <page>` | open a page at start (`sweep`, `tuner`, `data`, `scanlist`, `contacts`, `settings`, `aprs`, `adsb`, `mesh`, `meshcore`) |
+| `--theme <theme>` | `system`, `dark`, `black` or `light` for this run |
 | `--make-airports <dir>` | maintainers: convert OurAirports' `airports.csv` and `runways.csv` in `<dir>` to `airports.json`, then copy it to `resources/airports/` |
 
 ## How it is built

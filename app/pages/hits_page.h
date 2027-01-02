@@ -36,10 +36,8 @@ public:
 signals:
     void openSignal(double hz, sdrint::radio::Mode mode);
     void openService(const QString& source);
-    void openRadioSettings();
 
 private:
-    void openTyped();
     void startStop();
     void startSweep(bool learn);
     void refresh();
@@ -50,11 +48,12 @@ private:
 
     AppContext* m_ctx;
     radio::RadioManager* m_radio;
-    QLineEdit *m_freq, *m_from, *m_to, *m_text;
-    QComboBox *m_mode, *m_band, *m_show;
+    QLineEdit *m_from, *m_to, *m_text;
+    QComboBox *m_band, *m_show;
     QDoubleSpinBox* m_threshold;
     QSpinBox* m_identSec;
     QCheckBox* m_continuous;
+    QCheckBox* m_lora;
     DonglePicker* m_dongle;
     VerifyDongles* m_verify;
     QPushButton* m_start;

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 SDRInt contributors
 #include "sim/sim_generator.h"
 
+#include "decode/native_decoders.h"
+
 #include "lora/meshcore.h"
 
 #include "lora/lora_codec.h"
@@ -52,11 +54,114 @@ void SimGenerator::generate(const device::TuneConfig& cfg, uint8_t* out, size_t 
         genAdsb(cfg, pairs, tMs);
     else
         genAprs(cfg, pairs, tMs);
+    addTalker(cfg, pairs, tMs);
+    addGmrs(cfg, pairs, tMs);
     // the dongle's DC spike
     const cf dc(0.012f, 0.008f);
     for (size_t i = 0; i < pairs; ++i)
         m_buf[i] += dc;
     toU8(m_buf.data(), pairs, out);
+}
+
+void SimGenerator::addTalker(const device::TuneConfig& cfg, size_t pairs, qint64 tMs)
+{
+    const double fs = cfg.sampleRate;
+    if (fs <= 0)
+        return;
+    const double rel = kTalkerHz - double(cfg.centerHz), relCarrier = kCarrierHz - double(cfg.centerHz);
+    const bool talker = std::fabs(rel) <= 0.45 * fs, carrier = std::fabs(relCarrier) <= 0.45 * fs;
+    if (!talker && !carrier)
+        return;
+    double audio = 0;
+    for (size_t i = 0; i < pairs; ++i) {
+        const double tm = double(tMs) + double(i) * 1000.0 / fs;
+        const double inCycle = std::fmod(tm, double(kTalkEveryMs));
+        if (talker && inCycle < double(kTalkMs)) {
+            if (i % 32 == 0) {
+                // a voice: two tones in syllables of about 1/4 s, silent
+                // between them, and a pause between "words"
+                const double s = tm / 1000.0;
+                const double syl = std::max(0.0, std::sin(2 * M_PI * 4 * s));
+                const double word = std::fmod(s, 1.0) < 0.75 ? 1.0 : 0.0;
+                audio = (0.6 * std::sin(2 * M_PI * 400 * s) + 0.4 * std::sin(2 * M_PI * 900 * s)) * syl * word;
+            }
+            m_talkPhase += 2 * M_PI * (rel + 2500 * audio) / fs;
+            if (m_talkPhase > 2 * M_PI)
+                m_talkPhase -= 2 * M_PI * std::floor(m_talkPhase / (2 * M_PI));
+            m_buf[i] += cf(0.25f * float(std::cos(m_talkPhase)), 0.25f * float(std::sin(m_talkPhase)));
+        }
+        if (carrier && inCycle >= double(kCarrierAtMs) && inCycle < double(kCarrierAtMs + kTalkMs)) {   // keyed, silent
+            m_carrierPhase += 2 * M_PI * relCarrier / fs;
+            if (m_carrierPhase > 2 * M_PI)
+                m_carrierPhase -= 2 * M_PI * std::floor(m_carrierPhase / (2 * M_PI));
+            m_buf[i] += cf(0.25f * float(std::cos(m_carrierPhase)), 0.25f * float(std::sin(m_carrierPhase)));
+        }
+    }
+}
+
+void SimGenerator::addGmrs(const device::TuneConfig& cfg, size_t pairs, qint64 tMs)
+{
+    struct Tx {
+        double hz;
+        qint64 atMs, lenMs;
+        double ctcss;
+        int dcs;
+        bool dtmf;
+    };
+    static const Tx txs[] = {{462.650e6, 1000, 4000, 141.3, -1, false}, {467.650e6, 1000, 4000, 141.3, -1, false},
+                             {462.600e6, 7000, 3000, 0, 023, false},    {467.700e6, 11000, 2500, 0, 0411, false},
+                             {462.7125e6, 14000, 3000, 0, -1, false},   {462.700e6, 17000, 1600, 100.0, -1, true}};
+    const double fs = cfg.sampleRate;
+    if (fs <= 0)
+        return;
+    static const double rows[] = {697, 770, 852, 941}, cols[] = {1209, 1336, 1477};
+    static const char digits[] = "5551234";
+    for (size_t t = 0; t < std::size(txs); ++t) {
+        const Tx& x = txs[t];
+        const double rel = x.hz - double(cfg.centerHz);
+        if (std::fabs(rel) > 0.45 * fs)
+            continue;
+        const qint64 in0 = tMs % kGmrsEveryMs;
+        if (in0 + qint64(double(pairs) * 1000 / fs) < x.atMs || in0 > x.atMs + x.lenMs)
+            continue;
+        const uint32_t word = x.dcs >= 0 ? decode::dcsWord(x.dcs) : 0;
+        double& ph = m_gmrsPhase[t];
+        cf v(float(0.15 * std::cos(ph)), float(0.15 * std::sin(ph))), step(1, 0);
+        for (size_t i = 0; i < pairs; ++i) {
+            const double tm = double(tMs) + double(i) * 1000.0 / fs;
+            const double in = std::fmod(tm, double(kGmrsEveryMs)) - double(x.atMs);
+            if (in < 0 || in >= double(x.lenMs))
+                continue;
+            if (i % 16 == 0) {
+                const double s = tm / 1000.0, u = in / 1000.0;
+                double a = 0;
+                if (x.dtmf) {
+                    const int k = int(u / 0.14);
+                    if (k < 7 && std::fmod(u, 0.14) < 0.08) {
+                        const int d = digits[k] - '0', r = d == 0 ? 3 : (d - 1) / 3, c = d == 0 ? 1 : (d - 1) % 3;
+                        a = 0.35 * (std::sin(2 * M_PI * rows[r] * s) + std::sin(2 * M_PI * cols[c] * s));
+                    }
+                } else {
+                    const double syl = std::max(0.0, std::sin(2 * M_PI * 4 * s));
+                    const double wordOn = std::fmod(s, 1.0) < 0.75 ? 1.0 : 0.0;
+                    a = (0.6 * std::sin(2 * M_PI * 450 * s) + 0.4 * std::sin(2 * M_PI * 1100 * s)) * syl * wordOn;
+                }
+                double sub = 0;
+                if (x.ctcss > 0)
+                    sub = std::sin(2 * M_PI * x.ctcss * s);
+                else if (x.dcs >= 0)
+                    sub = (word >> (int(u * 134.4) % 23) & 1) ? 1 : -1;
+                // the audio holds for these 16 samples: one turn a sample
+                const double turn = 2 * M_PI * (rel + 2300 * a + 500 * sub) / fs;
+                step = cf(float(std::cos(turn)), float(std::sin(turn)));
+                ph = std::arg(v);
+                v = cf(float(0.15 * std::cos(ph)), float(0.15 * std::sin(ph)));   // no drift in its level
+            }
+            m_buf[i] += v;
+            v *= step;
+        }
+        ph = std::arg(v);
+    }
 }
 
 void SimGenerator::genAprs(const device::TuneConfig& cfg, size_t pairs, qint64 tMs)
@@ -186,7 +291,7 @@ void SimGenerator::genMeshcore(const device::TuneConfig& cfg, size_t pairs, qint
             sp.sampleRate = fs;
             sp.clockErrorPpm = tx.ppm;
             sp.carrierHz = freq;
-            sp.extraOffsetHz = rel;
+            sp.extraOffsetHz = 0;   // moved to its place block by block
             sp.amplitude = tx.amplitude;
             m_mcTx = loraFrameIq(lora::encodeFrame(tx.frame, lp), sp);
             m_mcPos = 0;
@@ -196,9 +301,17 @@ void SimGenerator::genMeshcore(const device::TuneConfig& cfg, size_t pairs, qint
             if (i >= pairs)
                 break;
         }
+        // made at 0 Hz and moved to where the dongle is now: a sweep may
+        // retune in the middle of a packet; the transmitter stays put
         const size_t n = std::min(pairs - i, m_mcTx.size() - m_mcPos);
-        for (size_t k = 0; k < n; ++k)
-            m_buf[i + k] += m_mcTx[m_mcPos + k];
+        const double step = 2 * M_PI * rel / fs;
+        if (std::fabs(rel) < fs / 2) {   // else outside the dongle's band
+            for (size_t k = 0; k < n; ++k) {
+                m_buf[i + k] += m_mcTx[m_mcPos + k] * cf(float(std::cos(m_mcPhase)), float(std::sin(m_mcPhase)));
+                m_mcPhase += step;
+            }
+            m_mcPhase = std::remainder(m_mcPhase, 2 * M_PI);
+        }
         m_mcPos += n;
         i += n;
     }
@@ -235,7 +348,7 @@ void SimGenerator::genMesh(const device::TuneConfig& cfg, size_t pairs, qint64 t
             sp.sampleRate = fs;
             sp.clockErrorPpm = tx.ppm;
             sp.carrierHz = freq;
-            sp.extraOffsetHz = rel;
+            sp.extraOffsetHz = 0;   // moved to its place block by block
             sp.amplitude = tx.amplitude;
             m_meshTx = loraFrameIq(lora::encodeFrame(tx.frame, lp), sp);
             m_meshPos = 0;
@@ -245,9 +358,17 @@ void SimGenerator::genMesh(const device::TuneConfig& cfg, size_t pairs, qint64 t
             if (i >= pairs)
                 break;
         }
+        // made at 0 Hz and moved to where the dongle is now: a sweep may
+        // retune in the middle of a packet; the transmitter stays put
         const size_t n = std::min(pairs - i, m_meshTx.size() - m_meshPos);
-        for (size_t k = 0; k < n; ++k)
-            m_buf[i + k] += m_meshTx[m_meshPos + k];
+        const double step = 2 * M_PI * rel / fs;
+        if (std::fabs(rel) < fs / 2) {   // else outside the dongle's band
+            for (size_t k = 0; k < n; ++k) {
+                m_buf[i + k] += m_meshTx[m_meshPos + k] * cf(float(std::cos(m_meshPhase)), float(std::sin(m_meshPhase)));
+                m_meshPhase += step;
+            }
+            m_meshPhase = std::remainder(m_meshPhase, 2 * M_PI);
+        }
         m_meshPos += n;
         i += n;
     }

@@ -83,7 +83,7 @@ ServiceTab::ServiceTab(AppContext* ctx, const QString& source, QWidget* parent) 
     m_state = new QLabel(this);
     m_state->setWordWrap(true);
     m_dongle = new DonglePicker(ctx, this);
-    connect(m_dongle, &DonglePicker::picked, this, &ServiceTab::chooseDevice);
+    connect(m_dongle, &DonglePicker::picked, this, [this](const QString& id) { chooseDevice(id); });
     head->addWidget(m_dongle);
     m_solo = new QPushButton(tr("Solo"), this);
     m_solo->setToolTip(tr("Only this receiver on its dongle"));
@@ -149,7 +149,7 @@ ServiceTab::ServiceTab(AppContext* ctx, const QString& source, QWidget* parent) 
     m_proxy = new EntityFilterProxy(this);
     m_proxy->setSourceModel(m_model);
     m_proxy->setSortRole(EntityTableModel::SortRole);
-    m_proxy->setSources({source});
+    m_proxy->setSources({eventSourceOf(source)});
     auto* who = tableFor(m_proxy, EntityTableModel::Summary);
     who->setSortingEnabled(true);
     who->sortByColumn(EntityTableModel::LastSeen, Qt::DescendingOrder);
@@ -180,7 +180,7 @@ ServiceTab::ServiceTab(AppContext* ctx, const QString& source, QWidget* parent) 
     wv->addWidget(filter);
     wv->addWidget(who);
     connect(filter, &QLineEdit::textChanged, m_proxy, &EntityFilterProxy::setText);
-    views->addTab(whoBox, source == kSourceAdsb ? tr("Aircraft") : source == kSourceAprs ? tr("Stations") : tr("Nodes"));
+    views->addTab(whoBox, eventSourceOf(source) == kSourceAdsb ? tr("Aircraft") : source == kSourceAprs ? tr("Stations") : source == kSourceIsm ? tr("Sensors") : tr("Nodes"));
     if (source == kSourceAprs || source == kSourceMesh)
         views->addTab(messages, tr("Messages"));
     else
@@ -233,7 +233,9 @@ ServiceTab::ServiceTab(AppContext* ctx, const QString& source, QWidget* parent) 
     connect(t, &QTimer::timeout, this, &ServiceTab::refresh);
     t->start(500);
     EventFilter f;
-    f.sources = sourceBit(source);
+    f.sources = sourceBit(eventSourceOf(source));
+    if (eventSourceOf(source) != source)
+        f.text = sourceName(source) + QStringLiteral(" · ");   // its summaries start so
     f.windowMs = 24LL * 3600 * 1000;
     f.limit = 1000;
     m_eventsRequest = e->db->requestEvents(f);
@@ -242,32 +244,31 @@ ServiceTab::ServiceTab(AppContext* ctx, const QString& source, QWidget* parent) 
     updateSpectrum();
 }
 
-QString ServiceTab::chosenDevice() const
+QString ServiceTab::chosenDevice(AppContext* ctx, const QString& source)
 {
-    AppSettings& s = m_ctx->settings();
-    return m_source == kSourceAprs ? s.aprsDeviceId : m_source == kSourceAdsb ? s.adsbDeviceId
-           : m_source == kSourceMesh ? s.meshDeviceId : s.radio(m_source).deviceId;
+    AppSettings& s = ctx->settings();
+    return source == kSourceAprs ? s.aprsDeviceId : source == kSourceAdsb ? s.adsbDeviceId
+           : source == kSourceMesh ? s.meshDeviceId : s.radio(source).deviceId;
 }
 
-// The same setting as in Settings; a running receiver moves over.
-void ServiceTab::chooseDevice(const QString& id)
+void ServiceTab::chooseDevice(AppContext* ctx, const QString& source, const QString& id)
 {
-    AppSettings& s = m_ctx->settings();
-    QString& field = m_source == kSourceAprs ? s.aprsDeviceId : m_source == kSourceAdsb ? s.adsbDeviceId
-                     : m_source == kSourceMesh ? s.meshDeviceId : s.radio(m_source).deviceId;
+    AppSettings& s = ctx->settings();
+    QString& field = source == kSourceAprs ? s.aprsDeviceId : source == kSourceAdsb ? s.adsbDeviceId
+                     : source == kSourceMesh ? s.meshDeviceId : s.radio(source).deviceId;
     if (field == id)
         return;
     field = id;
-    MonitorController* c = m_ctx->engine()->controller;
-    const bool on = c->isSelected(m_source);
+    MonitorController* c = ctx->engine()->controller;
+    const bool on = c->isSelected(source);
     if (on)
-        c->stop(m_source);   // it keeps its dongle while it runs
-    m_ctx->settingsChanged();
+        c->stop(source);   // it keeps its dongle while it runs
+    ctx->settingsChanged();
     if (on)
-        QTimer::singleShot(300, c, [c, src = m_source] { c->start(src); });
+        QTimer::singleShot(300, c, [c, source] { c->start(source); });
 }
 
-bool ServiceTab::tunable() const { return m_source != kSourceAdsb; }
+bool ServiceTab::tunable() const { return m_source != kSourceAdsb && m_source != kSourceUat && m_source != kSourceVdl2; }
 
 // The channel meant by a click: LoRa needs its middle to within a fraction of
 // the width, which is hard to hit with the mouse.
@@ -353,7 +354,7 @@ void ServiceTab::reload()
 
 void ServiceTab::onEvent(const Event& e)
 {
-    if (e.source != m_source)
+    if (receiverOf(e) != m_source)
         return;
     m_spec->pulse();
     m_packets->prependEvents({e});

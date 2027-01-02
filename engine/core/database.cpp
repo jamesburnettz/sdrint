@@ -239,6 +239,8 @@ bool Database::insertEvents(QList<Event>& events, QString* error)
             return false;
         }
         e.id = ins.lastInsertId().toLongLong();
+        if (!isContact(e))
+            continue;   // a packet, not a contact
 
         up.addBindValue(e.source);
         up.addBindValue(e.sourceId);
@@ -296,6 +298,10 @@ QList<Event> Database::queryEvents(const EventFilter& f, qint64 nowMs) const
     }
     if (f.onlyWithPosition)
         sql += QStringLiteral(" AND lat IS NOT NULL AND lon IS NOT NULL");
+    if (!f.station.isEmpty()) {
+        sql += QStringLiteral(" AND source_id = ? AND source = ?");
+        binds << f.station << f.stationSource;
+    }
     if (!f.text.isEmpty()) {
         sql += QStringLiteral(" AND (source_id LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')");
         const QString pat = QLatin1Char('%') + escapeLike(f.text) + QLatin1Char('%');

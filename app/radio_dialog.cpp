@@ -3,6 +3,7 @@
 #include "radio_dialog.h"
 
 #include "app_context.h"
+#include "device/dongle_label.h"
 #include "helpers.h"
 #include "theme.h"
 
@@ -32,6 +33,7 @@ RadioDialog::RadioDialog(AppContext* ctx, QWidget* parent) : QDialog(parent)
     radio::RadioManager* r = e->radio;
     const auto cfg = r->config();
     const QList<device::DongleInfo> devs = e->controller->devices();
+    const QHash<QString, QString> labels = device::dongleLabels(devs);
 
     auto* form = new QFormLayout;
     QHash<QString, QSpinBox*> ppm;
@@ -41,7 +43,8 @@ RadioDialog::RadioDialog(AppContext* ctx, QWidget* parent) : QDialog(parent)
         const QString use = r->deviceUse(d.id), owner = e->arbiter->ownerOfDevice(d.id);
         auto* box = new QVBoxLayout;
         auto* l = new QLabel(QStringLiteral("<b>%1</b><br><span style='color:%2'>%3</span>")
-                                 .arg(d.displayName().toHtmlEscaped(), theme().muted.name(),
+                                 .arg((d.serial.isEmpty() ? labels.value(d.id) : tr("%1 · SN %2").arg(labels.value(d.id), d.serial)).toHtmlEscaped(),
+                                      theme().muted.name(),
                                       (!d.problem.isEmpty()   ? d.problem
                                        : !use.isEmpty()       ? tr("in use: %1").arg(use)
                                        : !owner.isEmpty()     ? tr("in use: %1").arg(owner)
@@ -51,7 +54,7 @@ RadioDialog::RadioDialog(AppContext* ctx, QWidget* parent) : QDialog(parent)
         s->setRange(-200, 200);
         s->setSuffix(tr(" ppm"));
         s->setValue(cfg.ppm.value(d.id, 0));
-        s->setToolTip(tr("Frequency correction of this dongle"));
+        s->setToolTip(tr("Frequency correction of this dongle, for everything in sdrint that uses it. The PPM button on a signal measures it."));
         ppm.insert(d.id, s);
         box->addWidget(l);
         form->addRow(box);
@@ -59,8 +62,10 @@ RadioDialog::RadioDialog(AppContext* ctx, QWidget* parent) : QDialog(parent)
     }
     auto* prefer = new QComboBox;
     prefer->addItem(tr("Any free one"), QString());
-    for (const device::DongleInfo& d : devs)
-        prefer->addItem(d.displayName(), d.id);
+    for (const device::DongleInfo& d : devs) {
+        prefer->addItem(labels.value(d.id), d.id);
+        prefer->setItemData(prefer->count() - 1, d.displayName(), Qt::ToolTipRole);
+    }
     prefer->setCurrentIndex(std::max(0, prefer->findData(cfg.deviceId)));
     form->addRow(tr("Use first"), prefer);
 
@@ -79,9 +84,10 @@ RadioDialog::RadioDialog(AppContext* ctx, QWidget* parent) : QDialog(parent)
     turns->setRange(0, 600);
     turns->setSpecialValueText(tr("off"));
     turns->setSuffix(tr(" s each"));
-    turns->setValue(cfg.turnsSec);
-    turns->setToolTip(tr("Open signals too far apart for the dongles there are: off lets the one in front keep the dongle, "
-                         "otherwise they take turns"));
+    turns->setValue(e->settings.alternateSec);
+    turns->setToolTip(tr("What shares a dongle, here or on a remote receiver, takes turns on it this long each: the Data tab's "
+                         "receivers, and open frequencies too far apart for one dongle. An open frequency (Tuner, its tab) always "
+                         "goes first: receivers on its dongle wait until it is closed. Off: what has the dongle keeps it."));
     form->addRow(tr("Take turns"), turns);
     v->addLayout(form);
 
@@ -157,6 +163,7 @@ RadioDialog::RadioDialog(AppContext* ctx, QWidget* parent) : QDialog(parent)
     v->addWidget(bb);
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(bb, &QDialogButtonBox::accepted, this, [this, ctx, e, r, prefer, gain, sq, turns, ppm, remotes] {
+        e->settings.alternateSec = turns->value() > 0 ? std::max(5, turns->value()) : 0;
         if (remotes) {
             QList<AppSettings::Remote> l;
             for (int i = 0; i < remotes->rowCount(); ++i) {
@@ -172,13 +179,13 @@ RadioDialog::RadioDialog(AppContext* ctx, QWidget* parent) : QDialog(parent)
                 l.append({address, static_cast<QLineEdit*>(remotes->cellWidget(i, 1))->text()});
             }
             e->settings.remotes = l;
-            ctx->settingsChanged();
         }
+        ctx->settingsChanged();
         auto c = r->config();
         c.deviceId = prefer->currentData().toString();
         c.gainTenths = gain->currentData().toInt();
         c.squelchDb = sq->value();
-        c.turnsSec = turns->value() > 0 ? std::max(5, turns->value()) : 0;
+        c.turnsSec = e->settings.alternateSec;
         for (auto it = ppm.cbegin(); it != ppm.cend(); ++it)
             c.ppm[it.key()] = it.value()->value();
         r->setConfig(c);

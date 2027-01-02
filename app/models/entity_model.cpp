@@ -113,8 +113,16 @@ QVariant EntityTableModel::data(const QModelIndex& index, int role) const
     const int col = index.column();
     if (role == Qt::DisplayRole) {
         switch (col) {
-        case Source: return sourceName(e.source);
+        case Source:
+            // what it is, as far as it is known: the protocol, else the frequency
+            if (e.source == kSourceVoice)
+                return e.sourceId;
+            if (e.source == kSourceRadio)
+                return e.sourceId.section(QLatin1Char(' '), 0, 0);
+            return sourceName(e.source);
         case Station:
+            if (e.source == kSourceVoice)   // the frequency is in the Source column
+                return e.name.isEmpty() ? tr("Analog voice") : e.name;
             return !e.name.isEmpty() && e.name != e.sourceId ? QStringLiteral("%1 (%2)").arg(e.name, e.sourceId) : e.sourceId;
         case Summary: return e.lastSummary;
         case Packets: return QString::number(e.eventCount);
@@ -188,11 +196,19 @@ void EntityFilterProxy::setText(const QString& text)
     invalidateFilter();
 }
 
+void EntityFilterProxy::setOnlyWithPosition(bool on)
+{
+    m_onlyWithPosition = on;
+    invalidateFilter();
+}
+
 bool EntityFilterProxy::filterAcceptsRow(int row, const QModelIndex&) const
 {
     auto* m = static_cast<EntityTableModel*>(sourceModel());
     const EntityState& e = m->entityAt(row);
     if (!m_allSources && !m_sources.contains(e.source))
+        return false;
+    if (m_onlyWithPosition && !(e.lat && e.lon))
         return false;
     if (m_text.isEmpty())
         return true;

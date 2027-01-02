@@ -9,6 +9,8 @@
 #include "codec/codecs.h"
 #include "collectors/adsb_collector.h"
 #include "collectors/aprs_collector.h"
+#include "collectors/gmrs_collector.h"
+#include "collectors/lora_collector.h"
 #include "collectors/mesh_collector.h"
 #include "collectors/monitor_controller.h"
 #include "collectors/radio_collectors.h"
@@ -31,6 +33,9 @@ struct EngineOptions {
     int simulatedDongles = 1;
 };
 
+// The GMRS tab's settings, as its receiver takes them.
+GmrsCollector::Options gmrsOptions(const AppSettings& s);
+
 class Engine : public QObject {
     Q_OBJECT
 public:
@@ -40,6 +45,9 @@ public:
     void start();
     void shutdown();
     void applySettings();
+    // The frequency correction used to be set per receiver: a value there goes
+    // to the dongle that receiver uses, unless that dongle has its own (once).
+    void adoptReceiverPpm();
     void saveSettings();
 
     // monitored (target) frequency of a source in Hz
@@ -56,6 +64,11 @@ public:
     std::shared_ptr<AdsbCollector> adsb;
     std::shared_ptr<MeshCollector> mesh;
     std::shared_ptr<MeshcoreCollector> meshcore;
+    std::shared_ptr<LoraCollector> lora;   // the LoRa tab
+    std::shared_ptr<GmrsCollector> gmrs;   // the GMRS tab
+    std::shared_ptr<IsmCollector> ism;
+    std::shared_ptr<UatCollector> uat;
+    std::shared_ptr<Vdl2Collector> vdl2;
     MonitorController* controller = nullptr;
     DatabaseService* db = nullptr;
     dsp::SpectrumBus* bus = nullptr;

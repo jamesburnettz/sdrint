@@ -257,6 +257,16 @@ void HitList::identified(quint64 id, const QString& modulation, const QString& p
     touch();
 }
 
+void HitList::place(quint64 id, double hz, double widthHz)
+{
+    Hit* h = get(id);
+    if (!h || h->manual || m_held.contains(id))
+        return;
+    h->freqHz = h->measuredHz = hz;
+    h->widthHz = widthHz;
+    touch();
+}
+
 void HitList::tried(quint64 id)
 {
     if (Hit* h = get(id)) {
@@ -334,7 +344,13 @@ void HitList::remove(quint64 id)
 
 void HitList::clearFound()
 {
-    m_hits.removeIf([](const Hit& h) { return h.service.isEmpty() && !h.manual && !h.ignored && h.note.isEmpty(); });
+    m_hits.removeIf([this](const Hit& h) { return h.service.isEmpty() && !h.ignored && !m_held.contains(h.id); });
+    touch();
+}
+
+void HitList::clearIgnored()
+{
+    m_hits.removeIf([](const Hit& h) { return h.service.isEmpty() && h.ignored; });
     touch();
 }
 

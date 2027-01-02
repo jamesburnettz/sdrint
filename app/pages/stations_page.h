@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 SDRInt contributors
 //
-// Stations: each station / aircraft / node once, with packet count and
-// first / last seen, sortable and filterable, plus the offline aircraft
-// lookup (FAA registry, worldwide database, learned aircraft).
+// The Contacts tab: each station / aircraft / node / sensor / radio / analog
+// channel once (only those with something to them: a position, weather, a
+// message, somebody talking, ...; see isContact()), with packet count and
+// first / last seen, sortable, plus the offline aircraft lookup (FAA registry,
+// worldwide database, learned aircraft). Double-click: all about it
+// (ContactDialog); the packets themselves are on the Data tab. A second tab,
+// Analog Voice: each time somebody talked on an analog channel listened to.
 #pragma once
+
+#include "core/event.h"
 
 #include <QWidget>
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -20,6 +27,7 @@ namespace sdrint::ui {
 class AppContext;
 class EntityFilterProxy;
 class EntityTableModel;
+class PacketList;
 class SourceChips;
 
 class StationsPage : public QWidget {
@@ -29,8 +37,9 @@ public:
 
 signals:
     void showOnMap(const QString& source, const QString& sourceId, double lat, double lon);
-    // "Packets": the Live page filtered to this station.
-    void showPackets(const QString& sourceId);
+    void eventActivated(const sdrint::Event& e);
+    void showDetails(const sdrint::EntityState& e);
+    void showPackets(const QString& source, const QString& sourceId, const QString& name);   // on the Data tab
 
 protected:
     void showEvent(QShowEvent* e) override;
@@ -49,7 +58,8 @@ private:
     QTableView* m_table;
     SourceChips* m_chips;
     QLineEdit* m_text;
-    QComboBox* m_window;
+    QCheckBox* m_position;
+    PacketList* m_voice;
     QLabel* m_count;
     QTimer* m_refresh;
     QTimer* m_soon;

@@ -63,6 +63,11 @@ public:
     // re-start running collectors after settings changed
     void restartRunning();
     void restart(const QString& source);   // if it is on air
+    // Each dongle's frequency correction (ppm), the one for the whole app:
+    // every receiver that opens a dongle gets its value, and those on a dongle
+    // whose value changes start again with it.
+    void setDevicePpm(const QHash<QString, int>& ppm);
+    int devicePpm(const QString& deviceId) const { return m_ppm.value(deviceId, 0); }
 
     SourceStatus status(const QString& source) const;
     bool isActive(const QString& source) const;   // starting, switching or running
@@ -114,9 +119,10 @@ private:
     QList<device::DongleInfo> m_devices;
     PanelMode m_lastMode = PanelMode::NoDongle;
     bool m_retry = true;
-    int m_dwellMs = 20000;
+    int m_dwellMs = 6000;
     QHash<QString, QTimer*> m_rotate;    // device -> turn timer
     QHash<QString, QString> m_onAir;     // device -> source that has it
+    QHash<QString, int> m_ppm;           // device -> correction
 };
 
 } // namespace sdrint

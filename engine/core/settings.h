@@ -33,6 +33,21 @@ struct AppSettings {
     int meshPpm = 0;
     bool meshDecodePublic = true;   // decrypt the public default channel (published key)
     QStringList meshChannels;       // the user's own channels: "name|base64 key" (kept encrypted on disk)
+    // the LoRa tab: the 2 MHz it listens to (its centre), and with which dongle
+    double loraCenterHz = 906.5e6;
+    QString loraDeviceId;
+    int loraGainTenths = -1;
+    int loraPpm = 0;
+    // the GMRS tab: what it watches (GmrsCollector::Watch, or a channel's
+    // index), with which dongle, and how
+    int gmrsWatch = -3;
+    QString gmrsDeviceId;
+    int gmrsGainTenths = -1;
+    double gmrsSquelchDb = 8;
+    bool gmrsCtcss = true, gmrsDcs = true, gmrsDcsInverted = true;
+    int gmrsSensitivity = 1;   // 0: strict, 1: normal, 2: weak signals
+    bool gmrsData = true, gmrsFrs = false, gmrsSound = false;
+    QStringList gmrsIgnored;   // channels left out ("GMRS 15 in", "FRS 3")
     std::optional<double> homeLat;
     std::optional<double> homeLon;
 
@@ -46,7 +61,7 @@ struct AppSettings {
 
     // general
     bool resumeLastMode = false;
-    int alternateSec = 20;          // turn length when several sources share a dongle
+    int alternateSec = 6;           // "Take turns": receivers sharing a dongle, and open signals that do not fit, this long each; 0: the one on it keeps it
     // Remove a station / aircraft from the Live Feed and Entities tables after
     // this many seconds without an update (0 = never). Stored events are kept.
     bool staleEnabled = false;      // master switch for the two timers below

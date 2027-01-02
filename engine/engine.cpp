@@ -44,6 +44,11 @@ Engine::Engine(const EngineOptions& opts, QObject* parent) : QObject(parent), op
     adsb = std::make_shared<AdsbCollector>();
     mesh = std::make_shared<MeshCollector>();
     meshcore = std::make_shared<MeshcoreCollector>();
+    ism = std::make_shared<IsmCollector>();
+    uat = std::make_shared<UatCollector>();
+    vdl2 = std::make_shared<Vdl2Collector>();
+    lora = std::make_shared<LoraCollector>();
+    gmrs = std::make_shared<GmrsCollector>();
     controller = new MonitorController(arbiter, this);
     for (Collector* c : collectors())
         c->setSpectrumBus(bus);
@@ -51,6 +56,11 @@ Engine::Engine(const EngineOptions& opts, QObject* parent) : QObject(parent), op
     controller->addCollector(adsb.get(), adsb);
     controller->addCollector(mesh.get(), mesh);
     controller->addCollector(meshcore.get(), meshcore);
+    controller->addCollector(ism.get(), ism);
+    controller->addCollector(uat.get(), uat);
+    controller->addCollector(vdl2.get(), vdl2);
+    controller->addCollector(lora.get(), lora);
+    controller->addCollector(gmrs.get(), gmrs);
 
     for (Collector* c : collectors()) {
         connect(c, &Collector::eventDecoded, db, [this](const Event& e) { db->submit(e); });
@@ -61,6 +71,9 @@ Engine::Engine(const EngineOptions& opts, QObject* parent) : QObject(parent), op
     codecs->loadInstalled();   // before any voice is decoded
     radio = new radio::RadioManager(arbiter, controller, bus, this);
     radio->load(AppPaths::dataDir());
+    adoptReceiverPpm();
+    controller->setDevicePpm(radio->config().ppm);
+    connect(radio, &radio::RadioManager::configChanged, controller, [this] { controller->setDevicePpm(radio->config().ppm); });
     connect(radio, &radio::RadioManager::event, this, [this](const Event& e) {
         db->submit(e);
         emit eventDecoded(e);
@@ -91,7 +104,7 @@ Engine::~Engine()
 
 QList<Collector*> Engine::collectors() const
 {
-    return {aprs.get(), adsb.get(), mesh.get(), meshcore.get()};
+    return {aprs.get(), adsb.get(), mesh.get(), meshcore.get(), ism.get(), uat.get(), vdl2.get(), lora.get(), gmrs.get()};
 }
 
 void Engine::start()
@@ -108,6 +121,25 @@ void Engine::start()
     }
 }
 
+GmrsCollector::Options gmrsOptions(const AppSettings& s)
+{
+    GmrsCollector::Options o;
+    o.watch = s.gmrsWatch;
+    o.squelchDb = s.gmrsSquelchDb;
+    o.ctcss = s.gmrsCtcss;
+    o.dcs = s.gmrsDcs;
+    o.inverted = s.gmrsDcsInverted;
+    static const double share[] = {0.75, 0.6, 0.45};
+    o.minShare = share[std::clamp(s.gmrsSensitivity, 0, 2)];
+    o.data = s.gmrsData;
+    o.frs = s.gmrsFrs;
+    o.sound = s.gmrsSound;
+    for (int i = 0; i < gmrsChannels().size(); ++i)
+        if (s.gmrsIgnored.contains(gmrsChannels()[i].name))
+            o.ignored << i;
+    return o;
+}
+
 double Engine::targetHz(const QString& source) const
 {
     if (source == kSourceAprs)
@@ -116,6 +148,10 @@ double Engine::targetHz(const QString& source) const
         return 1090e6;
     if (source == kSourceMesh)
         return settings.meshFreqHz;
+    if (source == QLatin1String("lora"))
+        return settings.loraCenterHz;
+    if (source == QLatin1String("gmrs"))
+        return gmrs->centerHz() + GmrsCollector::kBelowHz;
     if (AppSettings::radioSources().contains(source)) {
         const QList<double> f = settings.radio(source).freqsHz;
         return f.isEmpty() ? 0 : f.first();
@@ -134,21 +170,25 @@ void Engine::applySettings()
     aprs->setFrequency(settings.aprsFreqHz);
     aprs->setOffset(settings.aprsOffsetHz);
     aprs->setGain(settings.aprsGainTenths);
-    aprs->setPpm(settings.aprsPpm);
     adsb->setGain(settings.adsbGainTenths);
-    adsb->setPpm(settings.adsbPpm);
     adsb->setHome(settings.homeLat, settings.homeLon);
     mesh->setFrequency(settings.meshFreqHz);
     mesh->setPreset(settings.meshPreset);
     mesh->setGain(settings.meshGainTenths);
-    mesh->setPpm(settings.meshPpm);
     mesh->setChannels(lora::meshChannelList(settings.meshDecodePublic, settings.meshChannels));
+    lora->setFrequencies({settings.loraCenterHz});
+    lora->setGain(settings.loraGainTenths);
+    lora->setChannels(lora::meshChannelList(settings.meshDecodePublic, settings.meshChannels));
+    controller->setPreferredDevice(QStringLiteral("lora"), settings.loraDeviceId);
+    gmrs->setOptions(gmrsOptions(settings));
+    gmrs->setGain(settings.gmrsGainTenths);
+    gmrs->setLoraChannels(lora::meshChannelList(settings.meshDecodePublic, settings.meshChannels));
+    controller->setPreferredDevice(QStringLiteral("gmrs"), settings.gmrsDeviceId);
     meshcore->setModem(settings.meshcoreSf, settings.meshcoreBwHz);
-    for (RadioCollector* c : std::initializer_list<RadioCollector*>{meshcore.get()}) {
+    for (RadioCollector* c : std::initializer_list<RadioCollector*>{meshcore.get(), ism.get(), uat.get(), vdl2.get()}) {
         const AppSettings::Radio r = settings.radio(c->source());
         c->setFrequencies(r.freqsHz);
         c->setGain(r.gainTenths);
-        c->setPpm(r.ppm);
         controller->setPreferredDevice(c->source(), r.deviceId);
     }
     for (Collector* c : collectors())
@@ -156,6 +196,7 @@ void Engine::applySettings()
     for (const QString& src : allSourceIds())
         radio->hits()->setServiceFrequency(src, targetHz(src));
     controller->setAlternateSeconds(settings.alternateSec);
+    radio->setTurnSeconds(settings.alternateSec);   // the same turns for the signals and the sweep
     controller->setPreferredDevice(kSourceAprs, settings.aprsDeviceId);
     controller->setPreferredDevice(kSourceAdsb, settings.adsbDeviceId);
     controller->setPreferredDevice(kSourceMesh, settings.meshDeviceId);
@@ -167,6 +208,32 @@ void Engine::applySettings()
         if (settings.homeLat && settings.homeLon)
             world->setHome(*settings.homeLat, *settings.homeLon);
     }
+}
+
+void Engine::adoptReceiverPpm()
+{
+    radio::RadioManager::Config cfg = radio->config();
+    bool moved = false, cleared = false;
+    auto adopt = [&](int& ppm, const QString& device) {
+        if (ppm == 0)
+            return;
+        if (!device.isEmpty() && !cfg.ppm.contains(device)) {
+            cfg.ppm[device] = ppm;
+            moved = true;
+        }
+        ppm = 0;
+        cleared = true;
+    };
+    adopt(settings.aprsPpm, settings.aprsDeviceId);
+    adopt(settings.adsbPpm, settings.adsbDeviceId);
+    adopt(settings.meshPpm, settings.meshDeviceId);
+    adopt(settings.loraPpm, settings.loraDeviceId);
+    for (const QString& src : AppSettings::radioSources())
+        adopt(settings.radio(src).ppm, settings.radio(src).deviceId);
+    if (moved)
+        radio->setConfig(cfg);
+    if (cleared)
+        saveSettings();
 }
 
 void Engine::saveSettings()

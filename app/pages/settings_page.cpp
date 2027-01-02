@@ -3,6 +3,7 @@
 #include "pages/settings_page.h"
 
 #include "app_context.h"
+#include "device/dongle_label.h"
 #include "core/app_paths.h"
 #include "helpers.h"
 #include "lora/meshtastic.h"
@@ -110,8 +111,10 @@ public:
         clear();
         addItem(QObject::tr("Automatic"), QString());
         bool found = keep.isEmpty();
+        const QHash<QString, QString> labels = device::dongleLabels(devices);
         for (const auto& d : devices) {
-            addItem(d.displayName(), d.id);
+            addItem(labels.value(d.id), d.id);
+            setItemData(count() - 1, d.displayName(), Qt::ToolTipRole);
             if (d.id == keep)
                 found = true;
         }
@@ -276,14 +279,6 @@ QDoubleSpinBox* freqBox(QWidget* parent)
     return b;
 }
 
-QSpinBox* ppmBox(QWidget* parent)
-{
-    auto* b = new QSpinBox(parent);
-    b->setRange(-200, 200);
-    b->setSuffix(QStringLiteral(" ppm"));
-    return b;
-}
-
 QSpinBox* secondsBox(int lo, int hi, QWidget* parent)
 {
     auto* b = new QSpinBox(parent);
@@ -331,17 +326,14 @@ struct SettingsPage::Ui {
     QDoubleSpinBox* aprsFreq;
     QDoubleSpinBox* aprsOffset;
     GainEdit* aprsGain;
-    QSpinBox* aprsPpm;
     DongleCombo* aprsDongle;
     // ADS-B
     GainEdit* adsbGain;
-    QSpinBox* adsbPpm;
     DongleCombo* adsbDongle;
     // Meshtastic
     QComboBox* meshPreset;
     QDoubleSpinBox* meshFreq;
     GainEdit* meshGain;
-    QSpinBox* meshPpm;
     DongleCombo* meshDongle;
     QCheckBox* meshPublic;
     QTableWidget* meshChannels;
@@ -351,14 +343,12 @@ struct SettingsPage::Ui {
     QComboBox* mcSf;
     QComboBox* mcBw;
     GainEdit* mcGain;
-    QSpinBox* mcPpm;
     DongleCombo* mcDongle;
     // location & general
     QLineEdit* home;
     QLabel* homeInfo;
     std::optional<double> homeLat, homeLon;
     bool homeError = false;
-    QSpinBox* alternateSec;
     QCheckBox* resumeLast;
     QCheckBox* staleEnabled;
     QSpinBox *aprsStale, *adsbStale, *meshStale;
@@ -456,6 +446,7 @@ SettingsPage::SettingsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
         u.theme = new QComboBox(card);
         u.theme->addItem(tr("System (follow the operating system)"), themeModeName(ThemeMode::System));
         u.theme->addItem(tr("Dark"), themeModeName(ThemeMode::Dark));
+        u.theme->addItem(tr("Black"), themeModeName(ThemeMode::Black));
         u.theme->addItem(tr("Light"), themeModeName(ThemeMode::Light));
         form->addRow(tr("Theme"), u.theme);
         // the theme applies at once, without Apply
@@ -530,8 +521,6 @@ SettingsPage::SettingsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
         form->addRow(tr("Tuning offset"), u.aprsOffset);
         u.aprsGain = new GainEdit(card);
         form->addRow(tr("Gain"), u.aprsGain);
-        u.aprsPpm = ppmBox(card);
-        form->addRow(tr("Frequency correction"), u.aprsPpm);
         u.aprsDongle = new DongleCombo(card);
         form->addRow(tr("Dongle"), u.aprsDongle);
     }
@@ -539,8 +528,6 @@ SettingsPage::SettingsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
         auto [card, form] = makeCard(tr("ADS-B"), tr("1090 MHz aircraft"));
         u.adsbGain = new GainEdit(card);
         form->addRow(tr("Gain"), u.adsbGain);
-        u.adsbPpm = ppmBox(card);
-        form->addRow(tr("Frequency correction"), u.adsbPpm);
         u.adsbDongle = new DongleCombo(card);
         form->addRow(tr("Dongle"), u.adsbDongle);
     }
@@ -567,8 +554,6 @@ SettingsPage::SettingsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
         });
         u.meshGain = new GainEdit(card);
         form->addRow(tr("Gain"), u.meshGain);
-        u.meshPpm = ppmBox(card);
-        form->addRow(tr("Frequency correction"), u.meshPpm);
         u.meshDongle = new DongleCombo(card);
         form->addRow(tr("Dongle"), u.meshDongle);
         u.meshPublic = new QCheckBox(tr("Decrypt the public default channel"), card);
@@ -632,8 +617,6 @@ SettingsPage::SettingsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
         form->addRow(tr("Bandwidth"), u.mcBw);
         u.mcGain = new GainEdit(card);
         form->addRow(tr("Gain"), u.mcGain);
-        u.mcPpm = ppmBox(card);
-        form->addRow(tr("Frequency correction"), u.mcPpm);
         u.mcDongle = new DongleCombo(card);
         form->addRow(tr("Dongle"), u.mcDongle);
         form->addRow(QString(), note(tr("Nodes announce themselves with adverts, sent in the clear; repeaters and "
@@ -674,8 +657,6 @@ SettingsPage::SettingsPage(AppContext* ctx, QWidget* parent) : QWidget(parent), 
     }
     {
         auto [card, form] = makeCard(tr("Receivers"), QString());
-        u.alternateSec = secondsBox(5, 3600, card);
-        form->addRow(tr("Turn length when sharing a dongle"), u.alternateSec);
         u.resumeLast = new QCheckBox(tr("Start the receivers that were on when sdrint was closed"), card);
         form->addRow(QString(), u.resumeLast);
         u.staleEnabled = new QCheckBox(tr("Mark stations as stale when not heard for a while"), card);
@@ -977,16 +958,13 @@ void SettingsPage::load()
     u.aprsFreq->setValue(s.aprsFreqHz / 1e6);
     u.aprsOffset->setValue(s.aprsOffsetHz / 1e3);
     u.aprsGain->setTenths(s.aprsGainTenths);
-    u.aprsPpm->setValue(s.aprsPpm);
     u.aprsDongle->setId(s.aprsDeviceId);
     u.adsbGain->setTenths(s.adsbGainTenths);
-    u.adsbPpm->setValue(s.adsbPpm);
     u.adsbDongle->setId(s.adsbDeviceId);
 
     u.meshPreset->setCurrentIndex(std::max(0, u.meshPreset->findData(s.meshPreset)));
     u.meshFreq->setValue(s.meshFreqHz / 1e6);
     u.meshGain->setTenths(s.meshGainTenths);
-    u.meshPpm->setValue(s.meshPpm);
     u.meshDongle->setId(s.meshDeviceId);
     u.meshPublic->setChecked(s.meshDecodePublic);
     {
@@ -1008,7 +986,6 @@ void SettingsPage::load()
     u.mcSf->setCurrentIndex(std::max(0, u.mcSf->findData(s.meshcoreSf)));
     u.mcBw->setCurrentIndex(std::max(0, u.mcBw->findData(s.meshcoreBwHz / 1e3)));
     u.mcGain->setTenths(mc.gainTenths);
-    u.mcPpm->setValue(mc.ppm);
     u.mcDongle->setId(mc.deviceId);
     syncMeshcorePreset();
 
@@ -1016,7 +993,6 @@ void SettingsPage::load()
     u.homeLon = s.homeLon;
     u.home->setText(s.homeLat && s.homeLon ? map::formatDecimal(*s.homeLat, *s.homeLon) : QString());
     refreshLocationLabel();
-    u.alternateSec->setValue(s.alternateSec);
     u.resumeLast->setChecked(s.resumeLastMode);
     u.staleEnabled->setChecked(s.staleEnabled);
     u.aprsStale->setValue(s.aprsStaleSec);
@@ -1075,10 +1051,8 @@ bool SettingsPage::apply()
     s.aprsFreqHz = std::round(u.aprsFreq->value() * 1e6);
     s.aprsOffsetHz = std::round(u.aprsOffset->value() * 1e3);
     s.aprsGainTenths = u.aprsGain->tenths();
-    s.aprsPpm = u.aprsPpm->value();
     s.aprsDeviceId = u.aprsDongle->id();
     s.adsbGainTenths = u.adsbGain->tenths();
-    s.adsbPpm = u.adsbPpm->value();
     s.adsbDeviceId = u.adsbDongle->id();
 
     if (const auto p = lora::meshPreset(u.meshPreset->currentData().toString()))
@@ -1087,7 +1061,6 @@ bool SettingsPage::apply()
         fail(tr("Unknown Meshtastic preset."), u.meshPreset);
     s.meshFreqHz = std::round(u.meshFreq->value() * 1e6);
     s.meshGainTenths = u.meshGain->tenths();
-    s.meshPpm = u.meshPpm->value();
     s.meshDeviceId = u.meshDongle->id();
     s.meshDecodePublic = u.meshPublic->isChecked();
     s.meshChannels.clear();
@@ -1114,7 +1087,6 @@ bool SettingsPage::apply()
         else
             fail(tr("MeshCore: %1").arg(ferr), u.mcFreq);
         r.gainTenths = u.mcGain->tenths();
-        r.ppm = u.mcPpm->value();
         r.deviceId = u.mcDongle->id();
         r.icon = u.meshcoreIcon->get();
         s.meshcoreSf = u.mcSf->currentData().toInt();
@@ -1131,7 +1103,6 @@ bool SettingsPage::apply()
              u.home);
     s.homeLat = u.homeLat;
     s.homeLon = u.homeLon;
-    s.alternateSec = u.alternateSec->value();
     s.resumeLastMode = u.resumeLast->isChecked();
     s.staleEnabled = u.staleEnabled->isChecked();
     s.aprsStaleSec = u.aprsStale->value();

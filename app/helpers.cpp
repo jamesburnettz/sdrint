@@ -3,9 +3,13 @@
 #include "helpers.h"
 
 #include "core/event.h"
+#include "theme.h"
 
 #include <QDateTime>
 #include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPushButton>
 #include <QStyle>
 #include <QVariant>
 
@@ -25,7 +29,61 @@ QString sourceName(const QString& s)
         return QStringLiteral("MeshCore");
     if (s == kSourceRadio)
         return QStringLiteral("Radio");
+    if (s == kSourceIsm)
+        return QStringLiteral("433 MHz");
+    if (s == kSourceUat)
+        return QStringLiteral("UAT");
+    if (s == kSourceVoice)
+        return QStringLiteral("Analog voice");
+    if (s == kSourceVdl2)
+        return QStringLiteral("VDL2");
+    if (s == QLatin1String("lora"))
+        return QStringLiteral("LoRa");
+    if (s == QLatin1String("gmrs"))
+        return QStringLiteral("GMRS");
     return s;
+}
+
+namespace {
+// Start (a triangle) and Stop (a square), in the colour of the button's text.
+QIcon startStopIcon(bool stop, const QColor& c)
+{
+    QPixmap pm(32, 32);
+    pm.setDevicePixelRatio(2);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(c);
+    if (stop) {
+        p.drawRoundedRect(QRectF(3.5, 3.5, 9, 9), 1.2, 1.2);
+    } else {
+        QPainterPath tri;
+        tri.moveTo(4, 2.5);
+        tri.lineTo(13.5, 8);
+        tri.lineTo(4, 13.5);
+        tri.closeSubpath();
+        p.drawPath(tri);
+    }
+    p.end();
+    return QIcon(pm);
+}
+} // namespace
+
+void showStartStop(QPushButton* b, bool running, const QString& startTip, const QString& stopTip)
+{
+    const ThemeColors& t = theme();
+    if (b->text().size())
+        b->setText(QString());
+    b->setIconSize(QSize(16, 16));
+    b->setFixedWidth(44);
+    setStyleProperty(b, "role", running ? QStringLiteral("danger") : QStringLiteral("primary"));
+    const QString key = (running ? QStringLiteral("stop") : QStringLiteral("start")) + t.bad.name() + t.accentText.name();
+    if (b->property("shows").toString() != key) {   // drawn again when the theme changes
+        b->setProperty("shows", key);
+        b->setIcon(startStopIcon(running, running ? t.bad : t.accentText));
+    }
+    b->setToolTip(running ? stopTip : startTip);
 }
 
 QString fmtCount(qint64 n)
